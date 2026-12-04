@@ -78,6 +78,7 @@ final class DictationInput {
     var onSuggestionRequest: (() -> Void)?
     /// A request the service cannot take right now, so the gesture is not a silent no-op.
     var onSuggestionRefused: (() -> Void)?
+    var onMicKeyPicked: (() -> Void)?
     var onSuggestionAccept: (() -> Void)?
     var onSuggestionDismiss: ((SuggestionHistoryEntry.Action) -> Void)?
     private(set) var suggestionKeyRevision = 0
@@ -120,6 +121,10 @@ final class DictationInput {
     }
 
     private var recording = false
+    /// A tapped mic key keeps capture running in the tap until its next press. When capture ends on main's side rather
+    /// than by a tap decision, that press must start a new one rather than stop nothing. Tap decisions never call this:
+    /// the tap has already moved on and may be holding a newer press.
+    private func releaseMicLatch() { if shortcut.isMicKey { eventTap.resetGesture() } }
     /// A hold, or a released dictation still waiting to insert, owns the captured field.
     var dictationOwnsTarget: Bool { recording || target != nil || targetAcquisition != nil }
     /// Stays true through focus-error completion until the physical gesture ends.
@@ -268,8 +273,10 @@ final class DictationInput {
     }
 
     /// Ends a service-cancelled or empty utterance without calling its callbacks again.
-    /// Keeps the physical shortcut state so holding the key cannot accidentally restart capture.
+    /// Keeps the physical shortcut state so holding the key cannot accidentally restart capture; a tapped mic key's latch
+    /// is released, since its held key's repeats and release are consumed without an action anyway.
     func discardTarget() {
+        if recording { releaseMicLatch() }
         recording = false
         clearTarget()
     }
@@ -320,6 +327,8 @@ final class DictationInput {
                 if eventTap.suggestionState == .idle { onSuggestionDismiss?(reason) }
             case .suggestionRefused:
                 onSuggestionRefused?()
+            case .micKeyPicked:
+                onMicKeyPicked?()
             case .start:
                 onSuggestionDismiss?(.typedOver)
                 // Before the hold captures its own field, which a running fix would otherwise let go of.
@@ -328,6 +337,7 @@ final class DictationInput {
                 if shortcut.keyCode == nil { fnPresses += 1 }
                 if let reason = startBlocker() {
                     gestureAccepted = false
+                    releaseMicLatch()
                     busyPresses += 1
                     report(InputError.pressIgnored(shortcut: shortcut.displayName, reason: reason))
                     break
@@ -353,7 +363,7 @@ final class DictationInput {
                     clearTarget()
                     onDiscardTap?()
                 }
-                if case .doubleTap = action, shortcut.keyCode == nil && fnSuggestionsEnabled {
+                if case .doubleTap = action, shortcut.keyCode == nil || shortcut.isMicKey, fnSuggestionsEnabled {
                     if suggestionAllowed() { scheduleSuggestionRequest() } else { onSuggestionRefused?() }
                 }
             case .cancel:
@@ -470,7 +480,10 @@ final class DictationInput {
     private func targetLost(_ error: Error) {
         if typoFixOwnsTarget { onTypoFixInterrupted?() }
         else if eventTap.suggestionState != .idle { onSuggestionDismiss?(.focusChanged) }
-        else { cancel(error) }
+        else {
+            if recording { releaseMicLatch() }
+            cancel(error)
+        }
     }
 
     private func focusChanged() {

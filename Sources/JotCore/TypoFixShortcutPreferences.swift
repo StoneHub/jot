@@ -9,13 +9,13 @@ public final class TypoFixShortcutPreferences {
     public func load() -> DictationShortcut {
         guard let data = defaults.data(forKey: JotDefaultsKey.typoFixShortcut),
               let value = try? JSONDecoder().decode(DictationShortcut.self, from: data),
-              value.isValid, value.keyCode != nil else { return Self.standard }
+              value.isValid, value.keyCode != nil, !value.isMicKey else { return Self.standard }
         return value
     }
 
     /// `others` are the dictation and suggestion shortcuts, which this one must not repeat.
     public func save(_ shortcut: DictationShortcut, others: [DictationShortcut?]) throws {
-        guard shortcut.isValid, shortcut.keyCode != nil else {
+        guard shortcut.isValid, shortcut.keyCode != nil, !shortcut.isMicKey else {
             throw NSError(domain: "JotShortcut", code: 3, userInfo: [NSLocalizedDescriptionKey: "Choose a key with Control, Option, or Command."])
         }
         guard !others.contains(where: { Self.same($0, shortcut) }) else {

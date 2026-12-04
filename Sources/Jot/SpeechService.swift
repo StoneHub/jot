@@ -44,6 +44,7 @@ final class SpeechService: ObservableObject {
     lazy var typoFix = TypoFixCoordinator(input: input, model: ChosenModel(.cleanup, settings: settings),
         countUsage: { [weak self] in self?.library.countUsage($0) },
         shortcutName: { [weak self] in self?.effectiveTypoFixShortcut?.displayName },
+        suggestionGesture: { [weak self] in self?.micKeyDictates == true ? "double-tap 🎤" : "double-tap Fn" },
         notice: { [weak self] in self?.notice = $0 })
     lazy var timeline: ListeningTimeline = ListeningTimeline(settings: settings, library: library, speakers: speakers,
         transcriber: transcriber, now: dependencies.now, lowPowerMode: { [unowned self] in lowPowerMode() },
@@ -100,6 +101,8 @@ final class SpeechService: ObservableObject {
     @Published var lifecycle = ServiceLifecycle() { didSet { ControlEvents.signal() } }
     @Published var dictationRequested = UserDefaults.standard.bool(forKey: JotDefaultsKey.dictationRequested)
     @Published private(set) var shortcut = ShortcutPreferences().load()
+    /// Counts mic key presses while a shortcut picker is open; the picker watches it because it cannot see that key.
+    @Published private(set) var micKeyPicks = 0
     @Published private(set) var suggestionShortcut = SuggestionShortcutPreferences().load()
     @Published private(set) var typoFixShortcut = TypoFixShortcutPreferences().load()
     var canRequestSuggestion: Bool { suggestionBlocker == nil }
@@ -141,6 +144,8 @@ final class SpeechService: ObservableObject {
         } else { input.disable() }
         input.fnSuggestionsEnabled = suggestionsEnabled
     }
+    /// The 🎤 key is the dictation shortcut and Jot is taking it; with dictation off it opens macOS Dictation instead.
+    var micKeyDictates: Bool { shortcut.isMicKey && dictationEnabled }
     var canChangeShortcut: Bool { !dictation.isActive && !dictation.isPending }
     var canChangeInput: Bool { !switchingInput && !preparingUpdate }
     /// Internal replacement barrier. The Update button is always usable; its operation waits for this after saving capture.
@@ -314,6 +319,7 @@ final class SpeechService: ObservableObject {
                                     anchorToField: self.suggestionsEnabled && self.modelAvailability(.suggestions) == .available)
         }
         result.onSuggestionAccept = { [weak self] in self?.suggestionAccepted() }
+        result.onMicKeyPicked = { [weak self] in self?.micKeyPicks += 1 }
         result.onSuggestionDismiss = { [weak self] action in self?.suggestionDismissed(action) }
         result.startBlocker = { [weak self] in
             guard let self else { return "Jot is shutting down." }

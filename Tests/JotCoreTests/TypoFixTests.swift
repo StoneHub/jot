@@ -176,4 +176,13 @@ final class TypoFixTests: XCTestCase {
         XCTAssertNil(TypoFixShortcutPreferences.effective(other, others: [other]))
         XCTAssertEqual(TypoFixShortcutPreferences.effective(other, others: [.fn, nil]), other)
     }
+
+    func testFlaggedWordsAreNamedBeforeTheTextAndNothingIsAddedWithoutThem() {
+        let plain = TypoFixPrompt.request(for: "teh cat")
+        XCTAssertEqual(plain.prompt, "<text>\nteh cat\n</text>")
+        let hinted = TypoFixPrompt.request(for: "teh cat", flagged: ["teh"])
+        XCTAssertTrue(hinted.prompt.hasSuffix("<text>\nteh cat\n</text>"))
+        XCTAssertTrue(hinted.prompt.contains("flagged these words") && hinted.prompt.contains(": teh\n"))
+        XCTAssertEqual(hinted.maximumResponseTokens, plain.maximumResponseTokens)
+    }
 }

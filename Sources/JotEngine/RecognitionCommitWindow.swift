@@ -35,7 +35,7 @@ struct RecognitionCommitWindow {
     private var recentWords: [CommittedWord] = []
     /// Words the last decode heard after its commit end, on the session clock. The next decode owns that time
     /// but can miss them, most often at the start of its interval; they fill only where it heard nothing (#215).
-    private var heldTail: [WordTiming] = []
+    private(set) var heldTail: [WordTiming] = []
     /// The same word this close to a held word is one word whose timing moved between decodes.
     private static let movedWordSeconds = 0.5
     /// A held word fills only a gap at least this long between words already placed; a shorter one is the same sound read differently.

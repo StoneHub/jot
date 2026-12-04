@@ -9,7 +9,7 @@ public final class ShortcutPreferences {
         return value
     }
     public func save(_ value: DictationShortcut) throws {
-        guard value.isValid else { throw NSError(domain: "JotShortcut", code: 1, userInfo: [NSLocalizedDescriptionKey: "Choose Fn or a key with Control, Option, or Command."]) }
+        guard value.isValid else { throw NSError(domain: "JotShortcut", code: 1, userInfo: [NSLocalizedDescriptionKey: "Choose Fn, the mic key, or a key with Control, Option, or Command."]) }
         defaults.set(try JSONEncoder().encode(value), forKey: JotDefaultsKey.dictationShortcut)
     }
 }

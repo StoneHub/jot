@@ -121,6 +121,7 @@ targets:
       - Sources/Jot/SpeechService+Sessions.swift
       - Sources/Jot/SpeechService+TypoFix.swift
       - Sources/Jot/TypoFixCoordinator.swift
+      - Sources/Jot/TypoSpellCheck.swift
       - Sources/Jot/SpeechServiceIPC.swift
       - Sources/Jot/Transcriber.swift
     settings:
@@ -181,6 +182,7 @@ targets:
       - Sources/Jot/SpeechService+Sessions.swift
       - Sources/Jot/SpeechService+TypoFix.swift
       - Sources/Jot/TypoFixCoordinator.swift
+      - Sources/Jot/TypoSpellCheck.swift
       - Sources/Jot/SpeechServiceIPC.swift
       - Sources/Jot/Transcriber.swift
     settings:

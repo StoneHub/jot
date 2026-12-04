@@ -130,6 +130,48 @@ final class RecognitionCommitWindowTests: XCTestCase {
         XCTAssertTrue(window.newWords(from: [], for: afterFinal).isEmpty, "A held word outlived the final reset")
     }
 
+    /// #384: two overlapping decodes of fixed dummy words, printed at each commit boundary. The second decode re-hears
+    /// "bravo" moved across the cursor (a duplicate if dedupe fails) and misses "charlie", which only the first decode's
+    /// pending tail heard (a drop if the tail is not recovered). Stops at the first wrong step. docs/TUNING.md explains it.
+    func testOverlappingDecodesTraceCommittedWordsAndPendingTail() {
+        continueAfterFailure = false
+        var window = RecognitionCommitWindow(contextSeconds: 2, sampleRate: 10)
+        var transcript: [String] = []
+        func label(_ words: [WordTiming], offset: Double = 0) -> String {
+            words.map { "\($0.word)@" + String(format: "%.2f", offset + $0.startTime) }.joined(separator: " ")
+        }
+        func step(_ number: Int, offset: Double, decoded: [WordTiming]) -> (committed: [String], pending: [String]) {
+            let plan = window.plan(sessionID: "trace", offset: offset, newSamples: Array(repeating: 0, count: 30), isFinal: false)
+            let committed = window.newWords(from: decoded, for: plan)
+            window.commit(plan, words: committed)
+            transcript += committed.map(\.word)
+            let prefix = "[commit-window] step \(number)"
+            print("\(prefix) commit [\(String(format: "%.2f", plan.commitStart)), \(String(format: "%.2f", plan.commitEnd))) decoded: \(label(decoded, offset: plan.bufferOffset))")
+            print("\(prefix) committed: \(label(committed, offset: plan.bufferOffset)) | pending tail: \(label(window.heldTail))")
+            return (committed.map(\.word), window.heldTail.map(\.word))
+        }
+
+        let first = step(1, offset: 0, decoded: [
+            WordTiming(word: "alpha", startTime: 0.2, endTime: 0.5),
+            WordTiming(word: "bravo", startTime: 0.6, endTime: 0.9),
+            WordTiming(word: "charlie", startTime: 1.2, endTime: 1.5),
+            WordTiming(word: "delta", startTime: 2.2, endTime: 2.5)
+        ])
+        XCTAssertEqual(first.committed, ["alpha", "bravo"], "step 1 committed words")
+        XCTAssertEqual(first.pending, ["charlie", "delta"], "step 1 pending tail")
+
+        let second = step(2, offset: 3, decoded: [
+            WordTiming(word: "bravo", startTime: 0.85, endTime: 1.2),
+            WordTiming(word: "delta", startTime: 2.25, endTime: 2.55),
+            WordTiming(word: "echo", startTime: 3.2, endTime: 3.5),
+            WordTiming(word: "foxtrot", startTime: 4.2, endTime: 4.5)
+        ])
+        print("[commit-window] transcript: \(transcript.joined(separator: " ")) | pending tail: \(second.pending.joined(separator: " "))")
+        XCTAssertEqual(second.committed, ["charlie", "delta", "echo"], "step 2 committed words (bravo duplicated or charlie dropped?)")
+        XCTAssertEqual(second.pending, ["foxtrot"], "step 2 pending tail")
+        XCTAssertEqual(transcript, ["alpha", "bravo", "charlie", "delta", "echo"], "transcript across the boundary")
+    }
+
     /// A boundary right after a final job closes a chunk with no context before it. Under the recognizer's 0.3-second minimum,
     /// it reaches ASR with trailing silence; only words in the real audio are committed, and the plan keeps the real length.
     func testShortFinalRecognitionIsPaddedAndCommitsOnlyRealWords() {
