@@ -273,7 +273,8 @@ final class DictationInput {
     }
 
     /// Ends a service-cancelled or empty utterance without calling its callbacks again.
-    /// Keeps the physical shortcut state so holding the key cannot accidentally restart capture.
+    /// Keeps the physical shortcut state so holding the key cannot accidentally restart capture; a tapped mic key's latch
+    /// is released, since its held key's repeats and release are consumed without an action anyway.
     func discardTarget() {
         if recording { releaseMicLatch() }
         recording = false

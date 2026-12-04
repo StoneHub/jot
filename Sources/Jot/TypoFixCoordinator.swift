@@ -213,7 +213,8 @@ final class TypoFixCoordinator {
     /// The model, pointed at the words the macOS spell checker flags. The on-device model sometimes hands a longer text
     /// back untouched, or misspells its own fix, while it fixes each sentence of the same text reliably. So any sentence
     /// still holding a lowercase flagged word gets its own pass, each kept only when it reviews as typo fixes, and the
-    /// whole result must still review as typo fixes against the original. Every pass shares `deadline`; a sentence pass
+    /// whole result must still review as typo fixes against the original. Sentence passes also run when the whole-text
+    /// result was rejected, so a press can still fix what each sentence allows. Every pass shares `deadline`; a sentence pass
     /// gets at most a few seconds, and passes stop when too little is left.
     private func correct(_ text: String, deadline: Duration) async -> ModelCallResult {
         let started = ContinuousClock.now
