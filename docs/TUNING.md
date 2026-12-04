@@ -79,6 +79,28 @@ Each item gets its own folder under the output with the usual `variants.json` an
 
 `scripts/compare-lab-scores.py baseline/set-scores.json candidate/set-scores.json` prints the two side by side and exits 1 when the candidate's word error rate rose by more than 1 point, speaker words right fell by more than 2 points, or CPU per audio minute rose by more than 30% (`--max-wer-rise`, `--max-speaker-drop`, `--max-cpu-rise`). `scripts/lab-accuracy-check.py --set <folder> --baseline-ref origin/main` does the whole comparison: it builds `jot-lab` at the baseline commit in `work/lab-baseline` once per commit and set (scores cached in `work/lab-baselines/`), builds and scores this checkout, and writes `work/lab-accuracy/<head>/accuracy-report.md`. `local-pr-check` runs it as the `accuracy` gate for diffs that touch recognition, speakers, cleanup or the lab when `JOT_LAB_SET` or `--lab-set` names a set; without a set the gate is unavailable and the verdict stays incomplete, because a build and tests passing said nothing when #215 dropped words. Both sides read the app's current settings as the lab always does, so run them on one Mac. A baseline commit from before `jot lab --set` cannot score a set: the check then scores this checkout alone, reports `NO BASELINE`, and exits 3, which `local-pr-check` shows as the gate being unavailable rather than failed.
 
+## Trace a recognition boundary
+
+When words are dropped or doubled where one recognition window hands over to the next, first check the commit window's bookkeeping. This test steps two overlapping decodes of fixed dummy words through `RecognitionCommitWindow` and prints the committed words and the pending tail at each boundary. It uses no microphone, audio or transcripts, and writes nothing to disk.
+
+```sh
+swift test --filter RecognitionCommitWindowTests/testOverlappingDecodesTraceCommittedWordsAndPendingTail 2>&1 | grep -E 'commit-window|error:|Executed 1 test'
+```
+
+Expected checkpoint (times are on the session clock):
+
+```
+[commit-window] step 1 commit [0.00, 1.00) decoded: alpha@0.20 bravo@0.60 charlie@1.20 delta@2.20
+[commit-window] step 1 committed: alpha@0.20 bravo@0.60 | pending tail: charlie@1.20 delta@2.20
+[commit-window] step 2 commit [1.00, 4.00) decoded: bravo@0.85 delta@2.25 echo@3.20 foxtrot@4.20
+[commit-window] step 2 committed: charlie@1.20 delta@2.25 echo@3.20 | pending tail: foxtrot@4.20
+[commit-window] transcript: alpha bravo charlie delta echo | pending tail: foxtrot
+```
+
+The second decode re-hears `bravo` moved across the cursor and misses `charlie`, which only the first decode's pending tail heard. The test stops at the first wrong step and its `error:` line names it: an extra `bravo` in step 2 means the seam dedupe failed, and a missing `charlie` means the held tail was not recovered.
+
+A passing trace proves only the window's arithmetic on the timings it is given. Whether Parakeet returns timings like these, whether capture hands the window contiguous offsets (a gap or session change resets it), and what cleanup and insertion do afterwards still need the real recognizer: a `jot lab --set` comparison on the synthetic set ([above](#score-a-fixed-set)), or a live check with the microphone.
+
 ## Keep session audio for tuning
 
 Jot deletes a session's audio once the speaker pass has read it. To keep real sessions for `jot lab`, run `jot settings set keepTuningAudio true`. Each session whose audio reaches the speaker pass then leaves a 16 kHz mono 16-bit WAV, about 115 MB an hour, at `~/Library/Application Support/Jot/tuning-audio/<session-id>.wav`, which `jot lab` opens directly. A session ended with the Pause button, or recorded with **Keep audio for speaker pass** off, keeps nothing. At launch and whenever a new file is added, kept files more than 30 days old are deleted, and then the oldest go while the rest total more than 10 GB, about 87 hours of audio. Deleting a session deletes its kept file too. `jot settings reset keepTuningAudio` stops keeping new files and deletes nothing, so the kept ones age out. `jot status` reports the count, total bytes, oldest date and both limits under `tuningAudio`. This is private audio of everything Jot heard, kept only on this Mac and never uploaded. It is off by default, and an update never turns it on.
