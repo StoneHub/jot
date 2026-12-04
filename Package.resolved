@@ -2,14 +2,6 @@
   "originHash" : "6cf1a03e737939468c6302e0ab8cf15e36b15b41915d102b756b6fa4e887ad1c",
   "pins" : [
     {
-      "identity" : "apple-fm-swift",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/StoneHub/apple-fm-swift.git",
-      "state" : {
-        "revision" : "5b937241b0236f892af28588e75a78dd557acf21"
-      }
-    },
-    {
       "identity" : "fluidaudio",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/FluidInference/FluidAudio.git",

@@ -12,7 +12,7 @@ Cloud sessions fix known issues and build features without the Mac. [AGENTS.md](
 
 ## What Linux can and cannot prove
 
-`Package.swift` includes AppleFM, and JotCore imports AppKit, Darwin and FoundationModels, so **Linux cannot build or test the Swift package**. A failed Apple-framework import is an environment limit. Do not edit the dependency graph or add platform stubs to get around it.
+JotCore imports AppKit, Darwin and FoundationModels, so **Linux cannot build or test the Swift package**. A failed Apple-framework import is an environment limit. Do not edit the dependency graph or add platform stubs to get around it.
 
 | Work | Cloud proof | Proved later on the Mac |
 | --- | --- | --- |

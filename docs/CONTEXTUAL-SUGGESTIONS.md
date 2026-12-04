@@ -35,7 +35,7 @@ The initial source baseline is Jot `7a56879`. This is a code/evidence inventory,
 | [TranscriptStore](../Sources/JotCore/TranscriptStore.swift) | Local transcript rows, sessions, speaker labels, times, cleaned text and search | Bounded retrieval by relevance and context scope; invalidation on edits/deletion; no full-library scan per focus event |
 | [LocalServiceServer](../Sources/JotCore/LocalServiceServer.swift), [SpeechServiceIPC](../Sources/Jot/SpeechServiceIPC.swift) | Bundled helper and same-user Unix socket | Suggestion and context-ingest contracts with short deadlines and client capabilities |
 | [MCPTool](../Sources/JotCore/MCPTool.swift), [JotCLI](../Sources/JotCLI/JotCLI.swift) | Agents can request Jot context and controls | Explicit inbound context contribution; MCP is not an automatic feed of client conversations |
-| AppleFM dependency | On-device availability and fresh text/structured generation | Jot-owned prompts, scheduling, retrieval and acceptance policy |
+| `OnDeviceModel` (JotCore) | On-device availability and fresh text/structured generation through FoundationModels | Jot-owned prompts, scheduling, retrieval and acceptance policy |
 | [apple-fm-terminal](https://github.com/StoneHub/apple-fm-terminal) | ZLE buffer/cursor/directory tracking, `POSTDISPLAY`, Tab/Escape, stale-result checks | Bundle and manage the bridge from Jot; replace its direct model call; add contextual empty-buffer support |
 
 Meeting capture and transcript export exist. Generated meeting notes are planned in [the roadmap](PLAN.md); `sessionSummary` currently returns session metadata, not a semantic meeting summary. The suggestion system must accept versioned summaries when available, without making them a prerequisite for transcript-based context or pretending they already exist.
@@ -55,7 +55,7 @@ flowchart TD
     browser[Optional browser context adapter] --> engine
     shell[Bundled shell bridge] --> engine
     context --> engine
-    engine --> model[Shared AppleFM generation]
+    engine --> model[On-device FoundationModels generation]
     model --> check[Freshness and output validation]
     check --> preview[Field card or native ghost text]
     preview --> accept[Explicit acceptance into unchanged input]
@@ -64,7 +64,7 @@ flowchart TD
     settings --> shell
 ```
 
-Keep these boundaries small and concrete. The suggestion coordinator owns request lifetime, mode, deadlines, arbitration and result validation. Context retrieval owns source selection, provenance and invalidation. An integration owns target identity, input snapshot, display and acceptance. AppleFM stays generic; it does not learn about AX, transcripts or shell widgets. Do not create a general plugin framework before actual integrations need it.
+Keep these boundaries small and concrete. The suggestion coordinator owns request lifetime, mode, deadlines, arbitration and result validation. Context retrieval owns source selection, provenance and invalidation. An integration owns target identity, input snapshot, display and acceptance. `OnDeviceModel` stays generic; it does not learn about AX, transcripts or shell widgets. Do not create a general plugin framework before actual integrations need it.
 
 Use Jot's local service for the shell bridge and inbound contributions; internal callers can use the same underlying context/suggestion operations without routing through MCP. Keep slow AX calls, retrieval and generation off the capture/UI path. The existing same-user check is a transport boundary, not a claim that every same-user client should receive every transcript or invoke every capture control. Give enrolled integrations only their needed operations; validate source identity and bounded payloads at ingress.
 

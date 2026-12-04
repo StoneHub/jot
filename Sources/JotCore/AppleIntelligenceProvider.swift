@@ -1,17 +1,16 @@
-import AppleFM
 import Foundation
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
 
-/// Apple's on-device Foundation Model, through the pinned AppleFM package. Nothing leaves the Mac.
+/// Apple's on-device Foundation Model, through the system FoundationModels framework. Nothing leaves the Mac.
 public struct AppleIntelligenceProvider: GenerationProvider {
     public init() {}
 
     public var isOnDevice: Bool { true }
 
     public var availability: CleanupAvailability {
-        switch AppleFMClient().modelAvailability {
+        switch OnDeviceModel.availability {
         case .available: return .available
         case .unsupportedOS: return .olderSystem
         case .deviceNotEligible: return .deviceNotEligible
@@ -28,12 +27,15 @@ public struct AppleIntelligenceProvider: GenerationProvider {
     public func generateTexts(_ request: ModelRequest) async throws -> [String] {
         #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
-            return try await AppleFMClient().generate(instructions: request.instructions, prompt: request.prompt,
-                generating: CleanedTranscripts.self,
-                options: GenerationOptions(samplingMode: .greedy, maximumResponseTokens: request.maximumResponseTokens)).texts
+            do {
+                return try await OnDeviceModel.respond(instructions: request.instructions, prompt: request.prompt,
+                    generating: CleanedTranscripts.self, options: AppleFMGeneration.options(for: request)).texts
+            } catch OnDeviceModelError.unavailable(let availability) {
+                throw ModelUnavailable(reason: availability.rawValue)
+            }
         }
         #endif
-        throw ModelUnavailable(reason: AppleFMAvailability.unsupportedOS.rawValue)
+        throw ModelUnavailable(reason: OnDeviceAvailability.unsupportedOS.rawValue)
     }
 }
 
