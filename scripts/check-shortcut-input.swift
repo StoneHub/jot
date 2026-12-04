@@ -36,6 +36,11 @@ enum ShortcutInputChecks {
         precondition(mic.decideForTesting(.keyDown, keyCode: micCode, modifiers: [.fn], at: 8) ==
             .init(consume: true, actions: [.stop(8)]), "The next mic press stops without dropping the captured field")
         _ = mic.decideForTesting(.keyUp, keyCode: micCode, modifiers: [.fn], at: 8.04)
+        precondition(mic.decideForTesting(.keyDown, keyCode: micCode, modifiers: [.fn], at: 8.5).actions == [.start])
+        _ = mic.decideForTesting(.keyUp, keyCode: micCode, modifiers: [.fn], at: 8.55)
+        precondition(mic.decideForTesting(.keyDown, keyCode: micCode, modifiers: [.fn], at: 8.7) ==
+            .init(consume: true, actions: [.doubleTap]), "Double-tapping the mic key is Fn's double tap")
+        _ = mic.decideForTesting(.keyUp, keyCode: micCode, modifiers: [.fn], at: 8.75)
         _ = mic.decideForTesting(.flagsChanged, keyCode: 63, modifiers: [.fn], at: 9)
         _ = mic.decideForTesting(.flagsChanged, keyCode: 63, modifiers: [], at: 9.05)
         _ = mic.decideForTesting(.flagsChanged, keyCode: 63, modifiers: [.fn], at: 9.2)

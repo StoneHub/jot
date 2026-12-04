@@ -24,8 +24,9 @@ public struct ShortcutTracker {
     private var pressedAt: TimeInterval?
     private var doubleTapCandidate = false
     private var lastShortReleaseAt: TimeInterval?
-    /// The mic key was tapped and capture runs until its next press.
-    private var micLatched = false
+    /// The mic key was tapped and capture runs until its next press; set to that tap's release time.
+    private var micLatchedAt: TimeInterval?
+    private var micLatched: Bool { micLatchedAt != nil }
     public init() {}
     public mutating func reset() {
         held = false
@@ -34,7 +35,7 @@ public struct ShortcutTracker {
         pressedAt = nil
         doubleTapCandidate = false
         lastShortReleaseAt = nil
-        micLatched = false
+        micLatchedAt = nil
     }
 
     public mutating func handle(_ event: Event, keyCode: UInt16, modifiers: ShortcutModifiers,
@@ -104,6 +105,7 @@ public struct ShortcutTracker {
 
     /// The mic key starts capture on press. Released after more than a short tap, it stops (hold to talk); a short tap
     /// leaves capture running until the next press, because the key can report its release right after the press.
+    /// A second tap soon after a tap is a double tap, like Fn's: the short capture is discarded.
     /// Every mic key event is consumed so macOS Dictation stays closed; any other key press cancels a capture.
     private mutating func handleMicKey(_ event: Event, keyCode: UInt16, repeating: Bool,
                                        at timestamp: TimeInterval) -> Result {
@@ -118,14 +120,15 @@ public struct ShortcutTracker {
             held = false
             pressedAt = nil
             if duration > Self.shortTapMaximumDuration { return Result(action: .stop, consume: true) }
-            micLatched = true
+            micLatchedAt = timestamp
             return Result(consume: true)
         }
         if repeating { return Result(consume: true) }
         // A press while capturing stops it, including after a release that never arrived.
         if held || micLatched {
+            let doubleTap = micLatchedAt.map { timestamp >= $0 && timestamp - $0 <= Self.doubleTapMaximumInterval } ?? false
             cancelGesture()
-            return Result(action: .stop, consume: true)
+            return Result(action: doubleTap ? .doubleTap : .stop, consume: true)
         }
         held = true
         pressedAt = timestamp
@@ -162,7 +165,7 @@ public struct ShortcutTracker {
 
     private mutating func cancelGesture() {
         held = false
-        micLatched = false
+        micLatchedAt = nil
         pressedAt = nil
         clearTapSequence()
     }

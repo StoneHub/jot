@@ -361,7 +361,7 @@ final class DictationInput {
                     clearTarget()
                     onDiscardTap?()
                 }
-                if case .doubleTap = action, shortcut.keyCode == nil && fnSuggestionsEnabled {
+                if case .doubleTap = action, shortcut.keyCode == nil || shortcut.isMicKey, fnSuggestionsEnabled {
                     if suggestionAllowed() { scheduleSuggestionRequest() } else { onSuggestionRefused?() }
                 }
             case .cancel:

@@ -174,6 +174,18 @@ final class DictationShortcutTests: XCTestCase {
         XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 7).action, .start)
     }
 
+    func testMicKeyDoubleTapDiscardsTheShortCaptureLikeFn() {
+        var tracker = ShortcutTracker()
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1).action, .start)
+        _ = tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1.05)
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1.3), .init(action: .doubleTap, consume: true))
+        XCTAssertEqual(tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1.35), .init(consume: true))
+        // A third tap starts fresh; a slower second tap is an ordinary stop.
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 2).action, .start)
+        _ = tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 2.05)
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 2.5).action, .stop)
+    }
+
     func testMicKeyHoldStopsOnReleaseAndRepeatsAreSwallowed() {
         var tracker = ShortcutTracker()
         XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1).action, .start)

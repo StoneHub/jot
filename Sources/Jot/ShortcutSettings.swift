@@ -28,7 +28,7 @@ enum ShortcutPurpose {
 
     var explanation: String {
         switch self {
-        case .dictation: return "Press a key with Control, Option, or Command. Hold to dictate; release to insert. Or use the 🎤 key: tap to start and tap again to insert, or hold and release. While Jot runs with dictation on, it takes that key from macOS Dictation, which gets it back when Jot quits. Saved dictation is available from Review saved dictation."
+        case .dictation: return "Press a key with Control, Option, or Command. Hold to dictate; release to insert. Or use the 🎤 key: tap to start and tap again to insert, or hold and release. Double-tap it for a suggestion, as with Fn. While Jot runs with dictation on, it takes that key from macOS Dictation, which gets it back when Jot quits. Saved dictation is available from Review saved dictation."
         case .suggestion: return "Press a key with Control, Option, or Command. Request a draft using recent Jot context; Tab inserts without sending."
         case .typoFix: return "Press a key with Control, Option, or Command. Fixes typos in the selection, or the whole field when nothing is selected."
         }
