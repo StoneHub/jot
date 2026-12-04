@@ -318,7 +318,7 @@ struct RunMetadata {
                             "version": corpus.version, "scenarioCount": corpus.scenarios.count] as [String: Any]
         object["runtime"] = ["operatingSystem": runtime.operatingSystem, "hardwareModel": nullable(runtime.hardwareModel),
                              "modelAvailability": runtime.modelAvailability, "model": "SystemLanguageModel.default",
-                             "modelRevision": NSNull(), "appleFMRevision": AppleFMGeneration.revision] as [String: Any]
+                             "modelRevision": NSNull(), "appleFMRevision": NSNull()] as [String: Any]
         object["selection"] = ["limits": configuration.limits.rawValue, "association": configuration.association.rawValue,
                                "maximumSources": configuration.limits.limits.maximumSources,
                                "maximumSourceBytes": configuration.limits.limits.maximumSourceBytes] as [String: Any]

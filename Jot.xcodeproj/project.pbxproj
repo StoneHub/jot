@@ -70,7 +70,6 @@
 		1916303AD706B15000CF6DDA /* VocabularyPatternCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13ACF0544750F59352B8382 /* VocabularyPatternCache.swift */; };
 		198E02BBBD30CFE30DEA92BC /* JotCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D2E098CDE7120087F5C947F0 /* JotCore.framework */; };
 		1A3F21D72BEB8DD938A32954 /* TranscriptListenConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 376C255B9F520C8BBE2CD76A /* TranscriptListenConfiguration.swift */; };
-		1A7B2A37138CE77E65248148 /* SQLCipher in Frameworks */ = {isa = PBXBuildFile; productRef = 2DCA0D0A3F5940191EE17297 /* SQLCipher */; };
 		1B47F4253D363DD041DFC31E /* ModelCallGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EBF5ABC9AB3F8267175FB84 /* ModelCallGate.swift */; };
 		1B7C5ECECDFAF71D79EEC0C8 /* SpeechOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A69F852BC5A0CCB0DAF4F440 /* SpeechOutput.swift */; };
 		1C58E344E5DB7FCA08EB45AB /* SuggestionMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E74C565DD0D5D75D924D179 /* SuggestionMode.swift */; };
@@ -200,6 +199,7 @@
 		60FBE0D9D493976564E4281F /* TuningLab.swift in Sources */ = {isa = PBXBuildFile; fileRef = 08EAF8787DC306A4A3EEF2B2 /* TuningLab.swift */; };
 		61C9CD5AFBFE054BBFDE9CEC /* AudioLevel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 668D818DE7C9290464ADDE60 /* AudioLevel.swift */; };
 		635D8E0A6BEFE1473AB47119 /* SuggestionAttribution.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74B0E19208138655D60FAF39 /* SuggestionAttribution.swift */; };
+		642CF9FAB58972044D3A088B /* OnDeviceModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B919A2081600559E050FAA53 /* OnDeviceModel.swift */; };
 		6507E109D87A830EF3E3C3A6 /* SuggestionCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B84EA74928EFDD284B87A3FE /* SuggestionCard.swift */; };
 		650BFA42D2C2E3E44A995998 /* SessionAudioFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74B630DD768233386E24B60B /* SessionAudioFile.swift */; };
 		65549BB13A33C11994D3AAEE /* CaptureEventKind.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B257B9D7B0D3AAEDAD001E8 /* CaptureEventKind.swift */; };
@@ -208,7 +208,7 @@
 		6602243131A5D12CED1574DE /* InstallPlacement.swift in Sources */ = {isa = PBXBuildFile; fileRef = ADE586FDC2E4130F2C62D45B /* InstallPlacement.swift */; };
 		6689C56E5F2476BAEFBA6523 /* JotCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D2E098CDE7120087F5C947F0 /* JotCore.framework */; };
 		66A250CA5B57CBE34DBC0C5A /* CaptureEventKind.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B257B9D7B0D3AAEDAD001E8 /* CaptureEventKind.swift */; };
-		66B8957514BEDD3D82E0A662 /* AppleFM in Frameworks */ = {isa = PBXBuildFile; productRef = 82EA2AAAF0F7562ED7F86957 /* AppleFM */; };
+		66B8957514BEDD3D82E0A662 /* SQLCipher in Frameworks */ = {isa = PBXBuildFile; productRef = 2DCA0D0A3F5940191EE17297 /* SQLCipher */; };
 		66BA1574E5CA221F58E41026 /* StoreKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0E89FD02EF2988EC2F02AD6 /* StoreKey.swift */; };
 		66D45732195ED153D7B91D9D /* ShortcutEventTap.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC8001AB9925D19877F40FB4 /* ShortcutEventTap.swift */; };
 		6722E95A60B70F129F3B0922 /* SuggestionTarget.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49802E2F37EF1F2C700AA7B4 /* SuggestionTarget.swift */; };
@@ -897,6 +897,7 @@
 		B84EA74928EFDD284B87A3FE /* SuggestionCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SuggestionCard.swift; sourceTree = "<group>"; };
 		B8980FD3AED2B4B58C327993 /* SpeechService+Meetings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SpeechService+Meetings.swift"; sourceTree = "<group>"; };
 		B9048C6E04C51F3FEC4A83FD /* AccessibilityElement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibilityElement.swift; sourceTree = "<group>"; };
+		B919A2081600559E050FAA53 /* OnDeviceModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceModel.swift; sourceTree = "<group>"; };
 		BA1BEA5452FEFD64A8FFC400 /* SpeechService+TypoFix.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SpeechService+TypoFix.swift"; sourceTree = "<group>"; };
 		BA1E452DC9B1681FC141CF7C /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		BA481F222D31A9389BA6E913 /* TranscriptView+Settings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "TranscriptView+Settings.swift"; sourceTree = "<group>"; };
@@ -1048,8 +1049,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				66B8957514BEDD3D82E0A662 /* AppleFM in Frameworks */,
-				1A7B2A37138CE77E65248148 /* SQLCipher in Frameworks */,
+				66B8957514BEDD3D82E0A662 /* SQLCipher in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1326,6 +1326,7 @@
 				5C9B894EB2EFD57621C9E4A0 /* ModelUnavailable.swift */,
 				D08CE824AF0B228F66A9DE7F /* ModelUpdate.swift */,
 				C2D7BFB98668DA15D68394E3 /* NoiseFillers.swift */,
+				B919A2081600559E050FAA53 /* OnDeviceModel.swift */,
 				1C80A55CCD20902ED055E719 /* OneShotCompletion.swift */,
 				4BD07BA22E4B3C4C7A0DB50E /* OptionalContextWait.swift */,
 				7932166F0624CD9E56074E21 /* PauseOutcome.swift */,
@@ -1683,7 +1684,6 @@
 			);
 			name = JotCore;
 			packageProductDependencies = (
-				82EA2AAAF0F7562ED7F86957 /* AppleFM */,
 				2DCA0D0A3F5940191EE17297 /* SQLCipher */,
 			);
 			productName = JotCore;
@@ -1735,7 +1735,6 @@
 			mainGroup = 6E53C37D5E2365B4F3839C63;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
-				161C2A47ABAA85FA7E9AE48B /* XCRemoteSwiftPackageReference "apple-fm-swift" */,
 				469DC1BBB30D99516E1567A4 /* XCRemoteSwiftPackageReference "FluidAudio" */,
 				AE514CD93558C8224ADED384 /* XCRemoteSwiftPackageReference "swift-sqlcipher" */,
 			);
@@ -1992,6 +1991,7 @@
 				A04A5683D09E5F7E91AE4265 /* ModelUnavailable.swift in Sources */,
 				D5D8145305034318CEFA19C7 /* ModelUpdate.swift in Sources */,
 				D530DA2B81461B3AADD839EE /* NoiseFillers.swift in Sources */,
+				642CF9FAB58972044D3A088B /* OnDeviceModel.swift in Sources */,
 				1C773EE46CC722F83746AFF1 /* OneShotCompletion.swift in Sources */,
 				3B90C033008D02DEE45CA6F7 /* OptionalContextWait.swift in Sources */,
 				87EBACBB38C7DF612EF4720E /* PauseOutcome.swift in Sources */,
@@ -2893,14 +2893,6 @@
 /* End XCConfigurationList section */
 
 /* Begin XCRemoteSwiftPackageReference section */
-		161C2A47ABAA85FA7E9AE48B /* XCRemoteSwiftPackageReference "apple-fm-swift" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/StoneHub/apple-fm-swift.git";
-			requirement = {
-				kind = revision;
-				revision = 5b937241b0236f892af28588e75a78dd557acf21;
-			};
-		};
 		469DC1BBB30D99516E1567A4 /* XCRemoteSwiftPackageReference "FluidAudio" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/FluidInference/FluidAudio.git";
@@ -2929,11 +2921,6 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 469DC1BBB30D99516E1567A4 /* XCRemoteSwiftPackageReference "FluidAudio" */;
 			productName = FluidAudio;
-		};
-		82EA2AAAF0F7562ED7F86957 /* AppleFM */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 161C2A47ABAA85FA7E9AE48B /* XCRemoteSwiftPackageReference "apple-fm-swift" */;
-			productName = AppleFM;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

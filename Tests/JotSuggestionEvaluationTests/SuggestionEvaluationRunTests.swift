@@ -236,7 +236,7 @@ final class SuggestionEvaluationRunTests: XCTestCase {
         XCTAssertEqual(corpus["sha256"] as? String, ContentHash.sha256(try EvaluationFixture.corpusData()))
         let runtimeObject = try XCTUnwrap(run["runtime"] as? [String: Any])
         XCTAssertTrue(runtimeObject["modelRevision"] is NSNull, "Apple does not expose a model revision")
-        XCTAssertEqual(runtimeObject["appleFMRevision"] as? String, AppleFMGeneration.revision)
+        XCTAssertTrue(runtimeObject["appleFMRevision"] is NSNull)
         let generation = try XCTUnwrap(run["generation"] as? [String: Any])
         XCTAssertEqual(generation["maximumResponseTokens"] as? Int, 128)
         XCTAssertEqual(generation["deadlineMs"] as? Int, 2000)
@@ -296,12 +296,5 @@ final class SuggestionEvaluationRunTests: XCTestCase {
         let home = NSHomeDirectory()
         let homeOptions = try XCTUnwrap(CommandOptions.parse(["--corpus", home + "/x.json", "--output", "out"]))
         XCTAssertEqual(homeOptions.corpusPath, "~/x.json")
-    }
-
-    func testAppleFMRevisionMatchesThePackagePin() throws {
-        for name in ["Package.swift", "Package.resolved"] {
-            let text = try String(contentsOf: EvaluationFixture.root.appendingPathComponent(name), encoding: .utf8)
-            XCTAssertTrue(text.contains(AppleFMGeneration.revision), name)
-        }
     }
 }

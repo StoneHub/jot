@@ -1,10 +1,9 @@
-import AppleFM
 import XCTest
 @testable import JotCore
 
 final class WindowImageGenerationTests: XCTestCase {
     func testImageRejectionWithoutTextContextDoesNotRetryTheModel() async throws {
-        for rejection in [AppleFMError.imageUnsupported(.visionUnsupported), .unreadableImage] {
+        for rejection in [OnDeviceModelError.imageUnsupported(.visionUnsupported), .unreadableImage] {
             let result = try await WindowImageGeneration.run(allowsTextOnly: false, image: { throw rejection }, text: {
                 XCTFail("An image-only reply or continuation has no grounding after image rejection")
                 return "Invented continuation"
@@ -17,7 +16,7 @@ final class WindowImageGenerationTests: XCTestCase {
 
     func testRejectedImageFallsBackToGroundedTextAndIsNotAttributed() async throws {
         let result = try await WindowImageGeneration.run(allowsTextOnly: true,
-            image: { throw AppleFMError.imageUnsupported(.requiresNewerOS) }, text: { "The grounded draft" })
+            image: { throw OnDeviceModelError.imageUnsupported(.requiresNewerOS) }, text: { "The grounded draft" })
         XCTAssertEqual(result, .text("The grounded draft"))
         XCTAssertFalse(result.usedImage)
         XCTAssertEqual(SuggestionAttribution.line(plan: .continuation, selected: [], sessionTitle: nil,
@@ -39,7 +38,7 @@ final class WindowImageGenerationTests: XCTestCase {
         let caller = Task {
             try await WindowImageGeneration.run(allowsTextOnly: true, image: {
                 withUnsafeCurrentTask { $0?.cancel() }
-                throw AppleFMError.imageUnsupported(.visionUnsupported)
+                throw OnDeviceModelError.imageUnsupported(.visionUnsupported)
             }, text: {
                 XCTFail("A dismissed request must not start a second model call")
                 return "unused"
@@ -64,7 +63,7 @@ final class WindowImageGenerationTests: XCTestCase {
         let rejections = Rejections()
         do {
             _ = try await WindowImageGeneration.run(allowsTextOnly: true, onRejected: { await rejections.record() },
-                image: { throw AppleFMError.unreadableImage }, text: {
+                image: { throw OnDeviceModelError.unreadableImage }, text: {
                     let recorded = await rejections.recorded()
                     XCTAssertEqual(recorded, 1, "Image provenance must change before the text call starts")
                     throw Failure.synthetic
@@ -93,7 +92,7 @@ final class WindowImageGenerationTests: XCTestCase {
         let request = ModelRequest(instructions: "Synthetic", prompt: "Grounded text", maximumResponseTokens: 1)
         let result = await gate.call(request) { _ in
             let generated = try await WindowImageGeneration.run(allowsTextOnly: true,
-                onRejected: { await rejections.record() }, image: { throw AppleFMError.imageUnsupported(.visionUnsupported) },
+                onRejected: { await rejections.record() }, image: { throw OnDeviceModelError.imageUnsupported(.visionUnsupported) },
                 text: { await blocker.wait() })
             return generated.text ?? SuggestionPrompt.abstainMarker
         }

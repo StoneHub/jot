@@ -1,4 +1,3 @@
-import AppleFM
 import Foundation
 
 /// Image rejection can remove a request's only context. Retry with text only when that request is still grounded,
@@ -20,7 +19,7 @@ public enum WindowImageGeneration {
                     text: @Sendable () async throws -> String) async throws -> Result {
         do {
             return .image(try await image())
-        } catch AppleFMError.imageUnsupported, AppleFMError.unreadableImage {
+        } catch OnDeviceModelError.imageUnsupported, OnDeviceModelError.unreadableImage {
             await onRejected()
             try Task.checkCancellation()
             guard allowsTextOnly else { return .needsContext }
