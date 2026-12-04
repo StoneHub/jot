@@ -100,6 +100,8 @@ final class SpeechService: ObservableObject {
     @Published var lifecycle = ServiceLifecycle() { didSet { ControlEvents.signal() } }
     @Published var dictationRequested = UserDefaults.standard.bool(forKey: JotDefaultsKey.dictationRequested)
     @Published private(set) var shortcut = ShortcutPreferences().load()
+    /// Counts mic key presses while a shortcut picker is open; the picker watches it because it cannot see that key.
+    @Published private(set) var micKeyPicks = 0
     @Published private(set) var suggestionShortcut = SuggestionShortcutPreferences().load()
     @Published private(set) var typoFixShortcut = TypoFixShortcutPreferences().load()
     var canRequestSuggestion: Bool { suggestionBlocker == nil }
@@ -314,6 +316,7 @@ final class SpeechService: ObservableObject {
                                     anchorToField: self.suggestionsEnabled && self.modelAvailability(.suggestions) == .available)
         }
         result.onSuggestionAccept = { [weak self] in self?.suggestionAccepted() }
+        result.onMicKeyPicked = { [weak self] in self?.micKeyPicks += 1 }
         result.onSuggestionDismiss = { [weak self] action in self?.suggestionDismissed(action) }
         result.startBlocker = { [weak self] in
             guard let self else { return "Jot is shutting down." }

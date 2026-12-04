@@ -41,7 +41,12 @@ enum ShortcutInputChecks {
         _ = mic.decideForTesting(.flagsChanged, keyCode: 63, modifiers: [.fn], at: 9.2)
         precondition(mic.decideForTesting(.flagsChanged, keyCode: 63, modifiers: [], at: 9.25).actions == [.suggestionRefused],
             "Double-tap Fn stays the suggestion gesture while the mic key dictates")
-        mic.configure { $0.dictationEnabled = false }
+        mic.configure { $0.recordingShortcut = true }
+        precondition(mic.decideForTesting(.keyDown, keyCode: micCode, modifiers: [.fn], at: 9.5) ==
+            .init(consume: true, actions: [.micKeyPicked]), "An open picker gets the mic key instead of macOS Dictation")
+        precondition(mic.decideForTesting(.keyUp, keyCode: micCode, modifiers: [.fn], at: 9.55) == .init(consume: true, actions: []))
+        precondition(mic.decideForTesting(.keyDown, keyCode: 0, modifiers: [], at: 9.6) == .init(consume: false, actions: []))
+        mic.configure { $0.recordingShortcut = false; $0.dictationEnabled = false }
         precondition(mic.decideForTesting(.keyDown, keyCode: micCode, modifiers: [.fn], at: 10).consume == false,
             "With dictation off, the mic key goes back to macOS")
 

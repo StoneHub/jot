@@ -78,6 +78,7 @@ final class DictationInput {
     var onSuggestionRequest: (() -> Void)?
     /// A request the service cannot take right now, so the gesture is not a silent no-op.
     var onSuggestionRefused: (() -> Void)?
+    var onMicKeyPicked: (() -> Void)?
     var onSuggestionAccept: (() -> Void)?
     var onSuggestionDismiss: ((SuggestionHistoryEntry.Action) -> Void)?
     private(set) var suggestionKeyRevision = 0
@@ -324,6 +325,8 @@ final class DictationInput {
                 if eventTap.suggestionState == .idle { onSuggestionDismiss?(reason) }
             case .suggestionRefused:
                 onSuggestionRefused?()
+            case .micKeyPicked:
+                onMicKeyPicked?()
             case .start:
                 onSuggestionDismiss?(.typedOver)
                 // Before the hold captures its own field, which a running fix would otherwise let go of.

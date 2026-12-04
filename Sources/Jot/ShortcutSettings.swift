@@ -88,6 +88,9 @@ private struct ShortcutEditor: View {
             }
         }
         .padding(18).frame(width: 360)
+        .onChange(of: service.micKeyPicks) { _, _ in
+            if purpose == .dictation { save(.micKey) } else { error = "The 🎤 key works only as the dictation shortcut." }
+        }
         .onAppear { begin() }
         .onDisappear { end() }
     }
@@ -98,7 +101,6 @@ private struct ShortcutEditor: View {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
             MainActor.assumeIsolated {
                 if event.keyCode == 53 { dismiss(); return }
-                if purpose == .dictation && event.keyCode == DictationShortcut.micKeyCode { save(.micKey); return }
                 guard !event.isARepeat else { return }
                 let flags = event.cgEvent.map { ShortcutModifiers($0.flags).subtracting(.fn) } ?? []
                 let names: [UInt16: String] = [36: "Return", 48: "Tab", 49: "Space", 51: "Delete", 117: "⌦",
