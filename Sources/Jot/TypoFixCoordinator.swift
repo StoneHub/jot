@@ -210,35 +210,41 @@ final class TypoFixCoordinator {
         }
     }
 
-    /// The model, pointed at the words the macOS spell checker flags. When its result still has a lowercase flagged word,
-    /// whether one it missed or one it misspelled, it gets one more pass on that result, kept only if the whole change
-    /// from the original still reads as typo fixes. Both passes share `deadline`.
+    /// The model, pointed at the words the macOS spell checker flags. The on-device model sometimes hands a longer text
+    /// back untouched, or misspells its own fix, while it fixes each sentence of the same text reliably. So any sentence
+    /// still holding a lowercase flagged word gets its own pass, each kept only when it reviews as typo fixes, and the
+    /// whole result must still review as typo fixes against the original. Every pass shares `deadline`; a sentence pass
+    /// gets at most a few seconds, and passes stop when too little is left.
     private func correct(_ text: String, deadline: Duration) async -> ModelCallResult {
         let started = ContinuousClock.now
         let model = self.model
         let first = await gate.call(TypoFixPrompt.request(for: text, flagged: TypoSpellCheck.flaggedWords(in: text)),
                                     deadline: deadline) { try await model.generate($0) }
         guard case .output(let raw) = first, !Task.isCancelled else { return first }
-        let review = await Task.detached(priority: .userInitiated) { TypoFixReview.review(raw, source: text) }.value
-        let corrected: String
-        switch review {
-        case .fixed(let fixed, _): corrected = fixed
-        case .unchanged: corrected = text
-        case .rejected: return first
+        var corrected = text
+        if case .fixed(let fixed, _) = await Self.review(raw, source: text) { corrected = fixed }
+        var changed = false
+        // Last sentence first, so the ranges before it stay valid as sentences are replaced.
+        for range in TypoSpellCheck.sentencesWithTypos(in: corrected).reversed() {
+            let left = deadline - (ContinuousClock.now - started)
+            guard left > .seconds(1) else { break }
+            let sentence = (corrected as NSString).substring(with: range)
+            let result = await gate.call(TypoFixPrompt.request(for: sentence, flagged: TypoSpellCheck.likelyTypos(in: sentence)),
+                                         deadline: min(left, Self.sentenceDeadline)) { try await model.generate($0) }
+            if case .cancelled = result { return result }
+            guard case .output(let rawSentence) = result, !Task.isCancelled else { break }
+            guard case .fixed(let fixedSentence, _) = await Self.review(rawSentence, source: sentence) else { continue }
+            corrected = (corrected as NSString).replacingCharacters(in: range, with: fixedSentence)
+            changed = true
         }
-        let remaining = TypoSpellCheck.likelyTypos(in: corrected)
-        let left = deadline - (ContinuousClock.now - started)
-        guard !remaining.isEmpty, left > .seconds(1) else { return first }
-        let second = await gate.call(TypoFixPrompt.request(for: corrected, flagged: remaining), deadline: left) {
-            try await model.generate($0)
-        }
-        guard case .output(let raw2) = second, !Task.isCancelled else { return first }
-        let better = await Task.detached(priority: .userInitiated) { () -> String? in
-            guard case .fixed(let again, _) = TypoFixReview.review(raw2, source: corrected),
-                  case .fixed = TypoFixReview.review(again, source: text) else { return nil }
-            return again
-        }.value
-        return better.map { .output($0) } ?? first
+        guard changed, case .fixed(let whole, _) = await Self.review(corrected, source: text) else { return first }
+        return .output(whole)
+    }
+
+    private static let sentenceDeadline: Duration = .seconds(4)
+
+    private static func review(_ raw: String, source: String) async -> TypoFixReview.Result {
+        await Task.detached(priority: .userInitiated) { TypoFixReview.review(raw, source: source) }.value
     }
 
     /// The text a fix covers and where it starts in the field: the selection when it has text, otherwise the whole field.

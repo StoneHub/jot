@@ -44,7 +44,7 @@ final class SpeechService: ObservableObject {
     lazy var typoFix = TypoFixCoordinator(input: input, model: ChosenModel(.cleanup, settings: settings),
         countUsage: { [weak self] in self?.library.countUsage($0) },
         shortcutName: { [weak self] in self?.effectiveTypoFixShortcut?.displayName },
-        suggestionGesture: { [weak self] in self?.shortcut.isMicKey == true ? "double-tap 🎤" : "double-tap Fn" },
+        suggestionGesture: { [weak self] in self?.micKeyDictates == true ? "double-tap 🎤" : "double-tap Fn" },
         notice: { [weak self] in self?.notice = $0 })
     lazy var timeline: ListeningTimeline = ListeningTimeline(settings: settings, library: library, speakers: speakers,
         transcriber: transcriber, now: dependencies.now, lowPowerMode: { [unowned self] in lowPowerMode() },
@@ -144,6 +144,8 @@ final class SpeechService: ObservableObject {
         } else { input.disable() }
         input.fnSuggestionsEnabled = suggestionsEnabled
     }
+    /// The 🎤 key is the dictation shortcut and Jot is taking it; with dictation off it opens macOS Dictation instead.
+    var micKeyDictates: Bool { shortcut.isMicKey && dictationEnabled }
     var canChangeShortcut: Bool { !dictation.isActive && !dictation.isPending }
     var canChangeInput: Bool { !switchingInput && !preparingUpdate }
     /// Internal replacement barrier. The Update button is always usable; its operation waits for this after saving capture.

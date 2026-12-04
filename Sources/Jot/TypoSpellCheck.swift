@@ -23,4 +23,18 @@ enum TypoSpellCheck {
     static func likelyTypos(in text: String) -> [String] {
         flaggedWords(in: text).filter { $0.first?.isLowercase == true }
     }
+
+    /// The sentences that still hold a likely typo, in reading order.
+    static func sentencesWithTypos(in text: String) -> [NSRange] {
+        let ns = text as NSString, whole = NSRange(location: 0, length: ns.length)
+        let typos = NSSpellChecker.shared.check(text, range: whole, types: NSTextCheckingResult.CheckingType.spelling.rawValue,
+                                                options: nil, inSpellDocumentWithTag: 0, orthography: nil, wordCount: nil)
+            .map(\.range).filter { ns.substring(with: $0).first?.isLowercase == true }
+        guard !typos.isEmpty else { return [] }
+        var sentences: [NSRange] = []
+        ns.enumerateSubstrings(in: whole, options: [.bySentences, .substringNotRequired]) { _, range, _, _ in
+            if typos.contains(where: { NSIntersectionRange($0, range).length > 0 }) { sentences.append(range) }
+        }
+        return sentences
+    }
 }

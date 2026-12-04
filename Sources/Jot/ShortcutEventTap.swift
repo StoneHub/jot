@@ -219,6 +219,10 @@ final class ShortcutEventTap: @unchecked Sendable {
         }
         if ShortcutTracker.isFnCompanionEvent(kind, keyCode: keyCode) { return Decision(consume: false, actions: []) }
         let unmodifiedFn = modifiers.subtracting(.fn)
+        // The mic key types nothing, and its second press stops a capture whose field must stay captured.
+        let micKey = config.dictationEnabled && config.shortcut.isMicKey && keyCode == DictationShortcut.micKeyCode
+        // Its auto-repeat must not reach the suggestion keys, which would dismiss a suggestion a double tap just asked for.
+        if micKey && repeating { return Decision(consume: true, actions: []) }
         // Fix typos goes first so its key never reaches the field or ends a suggestion card as typing. A dictation hold
         // keeps every key, so a press mid-hold cancels the hold as any other key does.
         let typoFix = typoFixKey.handle(kind, keyCode: keyCode, modifiers: unmodifiedFn, repeating: repeating,
@@ -237,8 +241,6 @@ final class ShortcutEventTap: @unchecked Sendable {
         if suggestion.consume { return Decision(consume: true, actions: actions) }
         // Auto-repeat of a held chord shortcut's own key is not typing; it must not cancel the hold's field lookup.
         let shortcutRepeat = repeating && recording && config.shortcut.keyCode == keyCode
-        // The mic key types nothing, and its second press stops a capture whose field must stay captured.
-        let micKey = config.dictationEnabled && config.shortcut.isMicKey && keyCode == DictationShortcut.micKeyCode
         if kind == .keyDown && !suggestion.screenshot && !shortcutRepeat && !micKey { actions.append(.typed) }
         if let request = config.suggestionShortcut, request.keyCode == keyCode,
            request.modifiers == unmodifiedFn, !allowed {
