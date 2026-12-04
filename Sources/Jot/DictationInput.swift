@@ -119,7 +119,11 @@ final class DictationInput {
         onError?(error)
     }
 
-    private var recording = false
+    private var recording = false {
+        // A tapped mic key keeps capture running in the tap until its next press; when capture ends any other way,
+        // that press must start a new one rather than stop nothing.
+        didSet { if oldValue && !recording && shortcut.isMicKey { eventTap.resetGesture() } }
+    }
     /// A hold, or a released dictation still waiting to insert, owns the captured field.
     var dictationOwnsTarget: Bool { recording || target != nil || targetAcquisition != nil }
     /// Stays true through focus-error completion until the physical gesture ends.
@@ -328,6 +332,7 @@ final class DictationInput {
                 if shortcut.keyCode == nil { fnPresses += 1 }
                 if let reason = startBlocker() {
                     gestureAccepted = false
+                    if shortcut.isMicKey { eventTap.resetGesture() }
                     busyPresses += 1
                     report(InputError.pressIgnored(shortcut: shortcut.displayName, reason: reason))
                     break

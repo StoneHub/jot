@@ -26,6 +26,25 @@ enum ShortcutInputChecks {
         precondition(chord.decideForTesting(.keyUp, keyCode: 49, modifiers: shortcut.modifiers, at: 1.5) ==
             .init(consume: true, actions: [.stop(1.5)]))
 
+        let mic = ShortcutEventTap()
+        let micCode = DictationShortcut.micKeyCode
+        mic.configure { $0.shortcut = .micKey; $0.fnSuggestionsEnabled = true }
+        precondition(mic.decideForTesting(.keyDown, keyCode: micCode, modifiers: [.fn], at: 3) ==
+            .init(consume: true, actions: [.start]), "The mic key starts without counting as typing, and macOS never sees it")
+        precondition(mic.decideForTesting(.keyUp, keyCode: micCode, modifiers: [.fn], at: 3.04) ==
+            .init(consume: true, actions: []), "A tapped mic key keeps capturing")
+        precondition(mic.decideForTesting(.keyDown, keyCode: micCode, modifiers: [.fn], at: 8) ==
+            .init(consume: true, actions: [.stop(8)]), "The next mic press stops without dropping the captured field")
+        _ = mic.decideForTesting(.keyUp, keyCode: micCode, modifiers: [.fn], at: 8.04)
+        _ = mic.decideForTesting(.flagsChanged, keyCode: 63, modifiers: [.fn], at: 9)
+        _ = mic.decideForTesting(.flagsChanged, keyCode: 63, modifiers: [], at: 9.05)
+        _ = mic.decideForTesting(.flagsChanged, keyCode: 63, modifiers: [.fn], at: 9.2)
+        precondition(mic.decideForTesting(.flagsChanged, keyCode: 63, modifiers: [], at: 9.25).actions == [.suggestionRefused],
+            "Double-tap Fn stays the suggestion gesture while the mic key dictates")
+        mic.configure { $0.dictationEnabled = false }
+        precondition(mic.decideForTesting(.keyDown, keyCode: micCode, modifiers: [.fn], at: 10).consume == false,
+            "With dictation off, the mic key goes back to macOS")
+
         let typoFix = ShortcutEventTap()
         typoFix.configure { $0.typoFixShortcut = TypoFixShortcutPreferences.standard }
         precondition(typoFix.decideForTesting(.keyDown, keyCode: 49, modifiers: [.control, .option], at: 2) ==
@@ -48,6 +67,6 @@ enum ShortcutInputChecks {
         precondition(ticket.accepts(generation: 7, frontmostPID: 123))
         precondition(!ticket.accepts(generation: 8, frontmostPID: 123), "Cancelled press must reject its late AX result")
         precondition(!ticket.accepts(generation: 7, frontmostPID: 456), "Focus moved to another app")
-        print("PASS: shortcut tap ordering, Fn pass-through, chord consumption and repeat, Fix typos key, disabled state and stale target gates.")
+        print("PASS: shortcut tap ordering, Fn pass-through, chord consumption and repeat, mic key tap and macOS hand-back, Fix typos key, disabled state and stale target gates.")
     }
 }

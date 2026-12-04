@@ -159,4 +159,63 @@ final class DictationShortcutTests: XCTestCase {
         try preferences.save(.fn)
         XCTAssertEqual(preferences.load(), .fn)
     }
+
+    // MARK: Mic key
+
+    private let mic = DictationShortcut.micKeyCode
+
+    func testMicKeyTapStartsAndTheNextTapStops() {
+        var tracker = ShortcutTracker()
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1), .init(action: .start, consume: true))
+        // The key reports its release right after the press; capture keeps running.
+        XCTAssertEqual(tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1.04), .init(consume: true))
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 6), .init(action: .stop, consume: true))
+        XCTAssertEqual(tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 6.04), .init(consume: true))
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 7).action, .start)
+    }
+
+    func testMicKeyHoldStopsOnReleaseAndRepeatsAreSwallowed() {
+        var tracker = ShortcutTracker()
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1).action, .start)
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], repeating: true, shortcut: .micKey, at: 1.5), .init(consume: true))
+        XCTAssertEqual(tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 3), .init(action: .stop, consume: true))
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 4).action, .start)
+    }
+
+    func testMicKeyPressAfterALostReleaseStops() {
+        var tracker = ShortcutTracker()
+        _ = tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1)
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 5), .init(action: .stop, consume: true))
+    }
+
+    func testOtherKeyCancelsAMicKeyCaptureAndPassesThrough() {
+        var tracker = ShortcutTracker()
+        _ = tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1)
+        _ = tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1.04)
+        XCTAssertEqual(tracker.handle(.flagsChanged, keyCode: 56, modifiers: [.shift], shortcut: .micKey, at: 2), .init())
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: 0, modifiers: [], shortcut: .micKey, at: 3), .init(action: .cancel))
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: 0, modifiers: [], shortcut: .micKey, at: 3.1), .init())
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 4).action, .start)
+    }
+
+    func testMicKeyPassesThroughUnlessItIsTheShortcutAndResetEndsALatch() {
+        var tracker = ShortcutTracker()
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .fn, at: 1), .init())
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: chord, at: 1.1), .init())
+        _ = tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 2)
+        _ = tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 2.04)
+        tracker.reset()
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 3).action, .start)
+    }
+
+    func testMicKeyIsADictationShortcutOnly() throws {
+        let defaults = MemoryDefaults()
+        XCTAssertTrue(DictationShortcut.micKey.isValid)
+        XCTAssertEqual(DictationShortcut.micKey.displayName, "🎤 Mic key")
+        XCTAssertFalse(DictationShortcut(keyCode: mic, modifiers: [], keyLabel: "X").isValid)
+        try ShortcutPreferences(defaults: defaults).save(.micKey)
+        XCTAssertEqual(ShortcutPreferences(defaults: defaults).load(), .micKey)
+        XCTAssertThrowsError(try SuggestionShortcutPreferences(defaults: defaults).save(.micKey, dictation: .fn))
+        XCTAssertThrowsError(try TypoFixShortcutPreferences(defaults: defaults).save(.micKey, others: []))
+    }
 }

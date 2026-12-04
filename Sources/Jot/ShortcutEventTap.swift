@@ -231,7 +231,9 @@ final class ShortcutEventTap: @unchecked Sendable {
         if suggestion.consume { return Decision(consume: true, actions: actions) }
         // Auto-repeat of a held chord shortcut's own key is not typing; it must not cancel the hold's field lookup.
         let shortcutRepeat = repeating && recording && config.shortcut.keyCode == keyCode
-        if kind == .keyDown && !suggestion.screenshot && !shortcutRepeat { actions.append(.typed) }
+        // The mic key types nothing, and its second press stops a capture whose field must stay captured.
+        let micKey = config.dictationEnabled && config.shortcut.isMicKey && keyCode == DictationShortcut.micKeyCode
+        if kind == .keyDown && !suggestion.screenshot && !shortcutRepeat && !micKey { actions.append(.typed) }
         if let request = config.suggestionShortcut, request.keyCode == keyCode,
            request.modifiers == unmodifiedFn, !allowed {
             if kind == .keyDown && !repeating { actions.append(.suggestionRefused) }
