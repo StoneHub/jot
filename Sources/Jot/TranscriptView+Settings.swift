@@ -195,7 +195,7 @@ extension TranscriptView {
 
     private var suggestionSettings: some View {
         SettingsGroup(title: "Suggestions", symbol: "sparkles", info: "Experimental. Review each draft: suggestions can get facts or speaker roles wrong.", beta: true) {
-            Text(service.suggestionAvailability.suggestionBlocker ?? (service.customModelForSuggestions ? "Optional drafts from your custom model." : "Optional Apple Intelligence drafts.") + " Double-tap Fn to request; Tab accepts. Turning suggestions off leaves dictation unchanged.")
+            Text(service.suggestionAvailability.suggestionBlocker ?? (service.customModelForSuggestions ? "Optional drafts from your custom model." : "Optional Apple Intelligence drafts.") + (service.micKeyDictates ? " Double-tap Fn or the 🎤 key to request; Tab accepts." : " Double-tap Fn to request; Tab accepts.") + " Turning suggestions off leaves dictation unchanged.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(14)
             SettingToggle(title: "Suggestions", info: "Select rough notes in a text field, then double-tap Fn to rewrite them. Without a selection, Jot continues at the cursor. In an empty chat box, it drafts a reply. Typing or Escape dismisses. Nothing is sent unless suggestions use a custom model off this Mac. Works while listening is paused. When off, double-Fn does not insert anything.",
                           isOn: $service.suggestionsEnabled, unavailable: service.suggestionAvailability != .available)
