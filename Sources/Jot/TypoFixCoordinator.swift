@@ -18,6 +18,8 @@ final class TypoFixCoordinator {
     private let notice: (String) -> Void
     /// The live Fix typos shortcut's name, or nil while it is off or its key belongs to another shortcut.
     private let shortcutName: () -> String?
+    /// The double tap that asks for a suggestion, as the card names it: "double-tap Fn" or "double-tap 🎤".
+    private let suggestionGesture: () -> String
     private let card = SuggestionCard()
     private let gate = ModelCallGate(deadline: .seconds(30))
     private var task: Task<Void, Never>?
@@ -63,6 +65,8 @@ final class TypoFixCoordinator {
         let pid: pid_t
         let field: AXUIElement
         let valueHash: Int
+        /// Written by Tab on a preview. If the spell checker still flags words there, the next double tap checks again.
+        var afterFix = false
     }
     private var phase: Phase?
     private var step: Step?
@@ -71,7 +75,6 @@ final class TypoFixCoordinator {
     private var previewCounted = false
     private var previewChecks = 0
     private var previewOutcome = "idle"
-    private static let previewFooter = "Tab to fix · double-tap Fn for a suggestion · Esc to dismiss"
     /// The double-Fn check stands between the user and a suggestion, so it takes less text and less time than a press.
     private static let previewMaximumCharacters = 800
     private static let previewDeadline: Duration = .seconds(8)
@@ -88,9 +91,10 @@ final class TypoFixCoordinator {
     }
 
     init(input: DictationInput, model: ChosenModel, countUsage: @escaping ([UsageCounter]) -> Void,
-         shortcutName: @escaping () -> String?, notice: @escaping (String) -> Void) {
+         shortcutName: @escaping () -> String?, suggestionGesture: @escaping () -> String,
+         notice: @escaping (String) -> Void) {
         self.input = input; self.model = model; self.countUsage = countUsage
-        self.shortcutName = shortcutName; self.notice = notice
+        self.shortcutName = shortcutName; self.suggestionGesture = suggestionGesture; self.notice = notice
     }
     isolated deinit { task?.cancel(); hideTask?.cancel(); monitorTask?.cancel() }
 
@@ -175,10 +179,7 @@ final class TypoFixCoordinator {
             return
         }
         show("Fixing typos…", action: "\(shortcutName() ?? "The shortcut") again to cancel", loading: true)
-        let model = self.model
-        let result = await gate.call(TypoFixPrompt.request(for: text), deadline: TypoFixPrompt.deadline(for: text)) {
-            try await model.generate($0)
-        }
+        let result = await correct(text, deadline: TypoFixPrompt.deadline(for: text))
         guard token == generation else { return }
         switch result {
         case .output(let raw):
@@ -207,6 +208,37 @@ final class TypoFixCoordinator {
         case .cancelled:
             break
         }
+    }
+
+    /// The model, pointed at the words the macOS spell checker flags. When its result still has a lowercase flagged word,
+    /// whether one it missed or one it misspelled, it gets one more pass on that result, kept only if the whole change
+    /// from the original still reads as typo fixes. Both passes share `deadline`.
+    private func correct(_ text: String, deadline: Duration) async -> ModelCallResult {
+        let started = ContinuousClock.now
+        let model = self.model
+        let first = await gate.call(TypoFixPrompt.request(for: text, flagged: TypoSpellCheck.flaggedWords(in: text)),
+                                    deadline: deadline) { try await model.generate($0) }
+        guard case .output(let raw) = first, !Task.isCancelled else { return first }
+        let review = await Task.detached(priority: .userInitiated) { TypoFixReview.review(raw, source: text) }.value
+        let corrected: String
+        switch review {
+        case .fixed(let fixed, _): corrected = fixed
+        case .unchanged: corrected = text
+        case .rejected: return first
+        }
+        let remaining = TypoSpellCheck.likelyTypos(in: corrected)
+        let left = deadline - (ContinuousClock.now - started)
+        guard !remaining.isEmpty, left > .seconds(1) else { return first }
+        let second = await gate.call(TypoFixPrompt.request(for: corrected, flagged: remaining), deadline: left) {
+            try await model.generate($0)
+        }
+        guard case .output(let raw2) = second, !Task.isCancelled else { return first }
+        let better = await Task.detached(priority: .userInitiated) { () -> String? in
+            guard case .fixed(let again, _) = TypoFixReview.review(raw2, source: corrected),
+                  case .fixed = TypoFixReview.review(again, source: text) else { return nil }
+            return again
+        }.value
+        return better.map { .output($0) } ?? first
     }
 
     /// The text a fix covers and where it starts in the field: the selection when it has text, otherwise the whole field.
@@ -241,7 +273,9 @@ final class TypoFixCoordinator {
                 undo = Undo(pid: target.pid, field: target.field, edit: edit, fixedValue: fixedValue,
                             expires: ContinuousClock.now.advanced(by: Self.undoWindow))
                 // The next double-Fn on this field asks for a suggestion rather than checking the fixed text again.
-                if phase != nil { step = Step(pid: target.pid, field: target.field, valueHash: fixedValue.hashValue) }
+                if phase != nil {
+                    step = Step(pid: target.pid, field: target.field, valueHash: fixedValue.hashValue, afterFix: true)
+                }
             }
             finish(.fixed, changes == 1 ? "Fixed 1 typo." : "Fixed \(changes) typos.",
                    action: shortcutName().map { "\($0) within 30 s to undo" } ?? "")
@@ -355,7 +389,8 @@ final class TypoFixCoordinator {
         guard token == generation else { return }
         guard let field = read, let target = input.target else { handOff(); return }
         let valueHash = field.draft.value.hashValue
-        if let step, step.pid == target.pid, CFEqual(step.field, target.field), step.valueHash == valueHash {
+        if let step, step.pid == target.pid, CFEqual(step.field, target.field), step.valueHash == valueHash,
+           !step.afterFix || TypoSpellCheck.likelyTypos(in: field.draft.value).isEmpty {
             handOff(); return
         }
         step = Step(pid: target.pid, field: target.field, valueHash: valueHash)
@@ -369,11 +404,8 @@ final class TypoFixCoordinator {
         previewCounted = true
         countUsage([.typoFixPreviewRequested])
         input.showSuggestionKeys(.loading)
-        show("Checking typos…", action: "Esc to cancel · double-tap Fn for a suggestion", loading: true)
-        let model = self.model
-        let result = await gate.call(TypoFixPrompt.request(for: text), deadline: min(TypoFixPrompt.deadline(for: text), Self.previewDeadline)) {
-            try await model.generate($0)
-        }
+        show("Checking typos…", action: "Esc to cancel · \(suggestionGesture()) for a suggestion", loading: true)
+        let result = await correct(text, deadline: min(TypoFixPrompt.deadline(for: text), Self.previewDeadline))
         guard token == generation else { return }
         switch result {
         case .output(let raw):
@@ -413,7 +445,7 @@ final class TypoFixCoordinator {
         input.showSuggestionKeys(.ready)
         card.show(text: summary.isEmpty ? "Jot found typos in this field." : summary,
                   title: preview.changes == 1 ? "Fix 1 typo?" : "Fix \(preview.changes) typos?",
-                  footer: Self.previewFooter, at: frame)
+                  footer: "Tab to fix · \(suggestionGesture()) for a suggestion · Esc to dismiss", at: frame)
         monitorPreview(preview.field, token: token)
     }
 

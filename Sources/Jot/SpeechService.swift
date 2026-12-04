@@ -44,6 +44,7 @@ final class SpeechService: ObservableObject {
     lazy var typoFix = TypoFixCoordinator(input: input, model: ChosenModel(.cleanup, settings: settings),
         countUsage: { [weak self] in self?.library.countUsage($0) },
         shortcutName: { [weak self] in self?.effectiveTypoFixShortcut?.displayName },
+        suggestionGesture: { [weak self] in self?.shortcut.isMicKey == true ? "double-tap 🎤" : "double-tap Fn" },
         notice: { [weak self] in self?.notice = $0 })
     lazy var timeline: ListeningTimeline = ListeningTimeline(settings: settings, library: library, speakers: speakers,
         transcriber: transcriber, now: dependencies.now, lowPowerMode: { [unowned self] in lowPowerMode() },

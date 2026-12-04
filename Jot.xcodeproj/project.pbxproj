@@ -66,6 +66,7 @@
 		15ECA6CA898B006CBD56E6F6 /* WindowVisibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 206ED52D397DD2531F29FCE3 /* WindowVisibility.swift */; };
 		1679486D509BA368B5ACC2A2 /* RecoveryFlowChecks+SpeakerPassCleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = E697DFB44B2520898FCBF193 /* RecoveryFlowChecks+SpeakerPassCleanup.swift */; };
 		16B7B41BE928CF26A60ED58E /* StoreOperation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C10746E3543EA3E7BF9DEE1 /* StoreOperation.swift */; };
+		1822637CFFDBABBF397840BF /* TypoSpellCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11D6BAF05952EECFF0BA00F2 /* TypoSpellCheck.swift */; };
 		1832F2E4C18096DB7AB774EC /* PausedHold.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD3344902EA14B24CCA3D480 /* PausedHold.swift */; };
 		1916303AD706B15000CF6DDA /* VocabularyPatternCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13ACF0544750F59352B8382 /* VocabularyPatternCache.swift */; };
 		198E02BBBD30CFE30DEA92BC /* JotCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D2E098CDE7120087F5C947F0 /* JotCore.framework */; };
@@ -99,6 +100,7 @@
 		2653A71C0205563E9C064D36 /* FocusCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBEE407A20116C1BBB855075 /* FocusCheck.swift */; };
 		26B1953847CF6326234E2950 /* check-shortcut-input.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72E2BC26344C47160EBD5F01 /* check-shortcut-input.swift */; };
 		26CE172C98FB8B4D1C9C2AF2 /* ModelKeyStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C50DD9897C28B2EC0A0F159 /* ModelKeyStore.swift */; };
+		271A4BD2FA4AD3B04B3E80DB /* TypoSpellCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11D6BAF05952EECFF0BA00F2 /* TypoSpellCheck.swift */; };
 		2780F5725146F1A2937AF562 /* SpeechServiceDependencies.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDAC26C059DEAE2398D1B2F3 /* SpeechServiceDependencies.swift */; };
 		281941D4A307BF9409A5F56E /* ShortcutEventTap.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC8001AB9925D19877F40FB4 /* ShortcutEventTap.swift */; };
 		289C368E513B52686DE68A8B /* TranscriptionTuning.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF9B1EC9EF58D7AA79B27628 /* TranscriptionTuning.swift */; };
@@ -340,6 +342,7 @@
 		A40DED59FA52704B2AF6C8A5 /* SuggestionFieldReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 430D66DFC41D44579283FEB3 /* SuggestionFieldReader.swift */; };
 		A42EE66E16E8986D5A58EF34 /* SessionLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A601577DB723625149B12CA /* SessionLibrary.swift */; };
 		A4B98AD49438BD1121F60475 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = FF011AF3F4B42BB9B97A069F /* Assets.xcassets */; };
+		A5CA58C9EDB1F4585992861A /* TypoSpellCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11D6BAF05952EECFF0BA00F2 /* TypoSpellCheck.swift */; };
 		A600EFC83E9F8657CE42F209 /* SuggestionCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B84EA74928EFDD284B87A3FE /* SuggestionCard.swift */; };
 		A6308A34A80C5BF39D93E570 /* SuggestionShortcutPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C4AC75442B55986FCE739E6 /* SuggestionShortcutPreferences.swift */; };
 		A6DB3AD1B2BD456A7B73ECC5 /* MachTimebase.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00B4F5D92D25351C93A3E99B /* MachTimebase.swift */; };
@@ -495,6 +498,7 @@
 		EE75EF752825E1DE720DADAF /* SpokenSymbols.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E39D1A4A4A7BB017D27321C /* SpokenSymbols.swift */; };
 		EF7C8651464849C156DF2C17 /* SetupFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A296C10B39C80C5647544CB /* SetupFlow.swift */; };
 		EF7E055303121CBE1247446C /* ControlSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B277E5F8CDF99C4DA21F4D1 /* ControlSnapshot.swift */; };
+		EF8ECA0DB8C0E2BB73ACA251 /* TypoSpellCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11D6BAF05952EECFF0BA00F2 /* TypoSpellCheck.swift */; };
 		EFFEDFA79E698ECA75ABA6CD /* SessionAudioFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74B630DD768233386E24B60B /* SessionAudioFile.swift */; };
 		F05134FCBE92D742B51E5BBA /* LiveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A608DB6E5CA06D36C6CE0E6 /* LiveView.swift */; };
 		F104AF887653E274C9EA1336 /* SourceRevision.swift in Sources */ = {isa = PBXBuildFile; fileRef = 869D64DD9B7C87C704C1DF96 /* SourceRevision.swift */; };
@@ -675,6 +679,7 @@
 		0F426834033E58473457EA73 /* SourceSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceSelection.swift; sourceTree = "<group>"; };
 		0F9A2F11E9405BCD33B15728 /* SessionLibrary+Usage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SessionLibrary+Usage.swift"; sourceTree = "<group>"; };
 		0FD7554D79D87DF0EC3E65D6 /* SessionsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionsView.swift; sourceTree = "<group>"; };
+		11D6BAF05952EECFF0BA00F2 /* TypoSpellCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypoSpellCheck.swift; sourceTree = "<group>"; };
 		12855DDC22F95E87740F7F47 /* SuggestionContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SuggestionContext.swift; sourceTree = "<group>"; };
 		12FD7C3A2AB9A0D631EB43AB /* SettingsImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsImport.swift; sourceTree = "<group>"; };
 		13753D9DE01F8E1C717E94AB /* TranscriptSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptSession.swift; sourceTree = "<group>"; };
@@ -1191,6 +1196,7 @@
 				BA481F222D31A9389BA6E913 /* TranscriptView+Settings.swift */,
 				979B7D2E5025638C74221112 /* TypoFixCoordinator.swift */,
 				3C8B73AFB1CE1E53CCD00CC9 /* TypoFixSettings.swift */,
+				11D6BAF05952EECFF0BA00F2 /* TypoSpellCheck.swift */,
 				8C07C3F4A99006E3D6C03548 /* UsageReporter.swift */,
 				D61874EB855429080562675D /* VocabularyView.swift */,
 				F071532743028065D94AB99B /* WindowImageCapture.swift */,
@@ -1890,6 +1896,7 @@
 				D4E3CBFA39C405CBEA8684B2 /* TranscriptView.swift in Sources */,
 				ECB6E7DB389C27086531F8C3 /* TypoFixCoordinator.swift in Sources */,
 				A31715CE8DB1F9A00BB3A62D /* TypoFixSettings.swift in Sources */,
+				271A4BD2FA4AD3B04B3E80DB /* TypoSpellCheck.swift in Sources */,
 				8FAC471DC80E2A53FA245E07 /* UsageReporter.swift in Sources */,
 				00074A8DD9DA7968F26870BE /* VocabularyView.swift in Sources */,
 				12D63E8DA5C808A998A90FDA /* WindowImageCapture.swift in Sources */,
@@ -2176,6 +2183,7 @@
 				05EF60B3FD4B535EE8906F7E /* Transcriber.swift in Sources */,
 				60FBE0D9D493976564E4281F /* TuningLab.swift in Sources */,
 				65EAFBB59A6CBCE94A345390 /* TypoFixCoordinator.swift in Sources */,
+				1822637CFFDBABBF397840BF /* TypoSpellCheck.swift in Sources */,
 				725EE454B7E9CF209AF0BB9B /* UsageReporter.swift in Sources */,
 				8C32184E4F180B4DA2685255 /* WindowImageCapture.swift in Sources */,
 				418707B25CFFA7100E470598 /* main.swift in Sources */,
@@ -2267,6 +2275,7 @@
 				373883DDF3795D01947CF58A /* SuggestionFieldReader.swift in Sources */,
 				4E9B9C9118924570FA2AEA13 /* Transcriber.swift in Sources */,
 				1D6B8B8332F3B9121388A7F2 /* TypoFixCoordinator.swift in Sources */,
+				A5CA58C9EDB1F4585992861A /* TypoSpellCheck.swift in Sources */,
 				7CDEF1FBCBE71D9E9C65F6AE /* UsageReporter.swift in Sources */,
 				4625284F0211955CD259AD96 /* WindowImageCapture.swift in Sources */,
 				F23046D94524269DD88E6FC4 /* check-capture-flow.swift in Sources */,
@@ -2352,6 +2361,7 @@
 				E9E38C4FC8D532DE4542A9BE /* TranscriptView.swift in Sources */,
 				EE33763D6B36BBB40B668310 /* TypoFixCoordinator.swift in Sources */,
 				0B361966061E2F43FA25D583 /* TypoFixSettings.swift in Sources */,
+				EF8ECA0DB8C0E2BB73ACA251 /* TypoSpellCheck.swift in Sources */,
 				3DFFA7173EE06311F545738B /* UsageReporter.swift in Sources */,
 				0648B6F2DC5F03CE16E5C2ED /* VocabularyView.swift in Sources */,
 				BA04A620804A5D601D36540B /* WindowImageCapture.swift in Sources */,

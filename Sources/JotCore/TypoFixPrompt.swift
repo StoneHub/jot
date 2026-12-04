@@ -17,9 +17,12 @@ public enum TypoFixPrompt {
         "Return only the corrected text, with no quotation marks, labels or explanation. If nothing needs fixing, return the text unchanged.",
     ].joined(separator: " ")
 
-    public static func request(for text: String) -> ModelRequest {
-        ModelRequest(instructions: instructions, prompt: "<text>\n" + text + "\n</text>",
-                     maximumResponseTokens: maximumResponseTokens(for: text))
+    /// `flagged` are words a spell checker marked in `text`; naming them lifts how many typos the on-device model catches.
+    public static func request(for text: String, flagged: [String] = []) -> ModelRequest {
+        let hint = flagged.isEmpty ? "" : "A spell checker flagged these words. Fix each one that is a typo, in context; "
+            + "leave names and words used on purpose as typed: " + flagged.joined(separator: ", ") + "\n"
+        return ModelRequest(instructions: instructions, prompt: hint + "<text>\n" + text + "\n</text>",
+                            maximumResponseTokens: maximumResponseTokens(for: text))
     }
 
     /// The whole text comes back, and typos split into more tokens than clean words do.
