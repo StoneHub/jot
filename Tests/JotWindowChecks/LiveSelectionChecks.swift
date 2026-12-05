@@ -166,7 +166,10 @@ enum LiveSelectionChecks {
         try await Task.sleep(for: .milliseconds(300))
         try require(selection.text != nil && clipboard.string(forType: .string) == selection.text, "⌘C after scrolling copied \((clipboard.string(forType: .string) ?? "nothing").prefix(60))")
 
-        // 8b. In the same state Escape lets the selection go.
+        // 8b. In the same state Escape lets the selection go. Both keys went through the selection's key monitor only if the
+        // lazy feed dropped the pressed row; say which way this run went.
+        print(window.firstResponder === window ? "NOTE: the pressed row left the feed; ⌘C and Escape used the key monitor."
+              : "NOTE: the pressed row stayed in the feed; the key monitor was not exercised.")
         if window.firstResponder === window {
             window.postEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!, atStart: false)

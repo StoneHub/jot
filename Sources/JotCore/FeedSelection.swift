@@ -32,7 +32,7 @@ public struct FeedSelection: Equatable, Sendable {
 
     /// The selected words, one line per row that has any.
     public func text(in rows: [String]) -> String {
-        guard !isEmpty, first.row < rows.count, last.row >= 0 else { return "" }
+        guard !isEmpty, !rows.isEmpty, first.row < rows.count, last.row >= 0 else { return "" }
         return (max(0, first.row)...min(rows.count - 1, max(0, last.row))).compactMap { row -> String? in
             let text = rows[row] as NSString
             guard let range = range(inRow: row, length: text.length) else { return nil }

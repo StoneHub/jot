@@ -49,6 +49,7 @@ final class FeedSelectionTests: XCTestCase {
         XCTAssertEqual(all.text(in: rows), "Morning all.\nFind a way to remove half the code.\nAnd keep it working.")
         XCTAssertEqual(FeedSelection(anchor: mark(0, 8), focus: mark(0, 99)).range(inRow: 0, length: 12), 8..<12)
         XCTAssertEqual(all.text(in: []), "")
+        XCTAssertEqual(FeedSelection(anchor: mark(-1, 0), focus: mark(2, 4)).text(in: []), "")
         // A selection left over from a longer feed selects nothing in a shorter one.
         XCTAssertEqual(FeedSelection(anchor: mark(5, 2), focus: mark(7, 4)).text(in: rows), "")
     }
