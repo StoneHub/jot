@@ -19,7 +19,7 @@ public struct FeedSelection: Equatable, Sendable {
     private var first: Mark { (anchor.row, anchor.lower) <= (focus.row, focus.lower) ? anchor : focus }
     private var last: Mark { (anchor.row, anchor.upper) >= (focus.row, focus.upper) ? anchor : focus }
 
-    /// True for a click that selected nothing.
+    /// True for a click that selected nothing. A drag between rows is not empty by this test even when it covers no words; `text(in:)` says whether it does.
     public var isEmpty: Bool { first.row == last.row && first.lower >= last.upper }
 
     /// The selected part of one row whose text is `length` units long; nil when the row has none.
@@ -32,7 +32,7 @@ public struct FeedSelection: Equatable, Sendable {
 
     /// The selected words, one line per row that has any.
     public func text(in rows: [String]) -> String {
-        guard !isEmpty, !rows.isEmpty else { return "" }
+        guard !isEmpty, first.row < rows.count, last.row >= 0 else { return "" }
         return (max(0, first.row)...min(rows.count - 1, max(0, last.row))).compactMap { row -> String? in
             let text = rows[row] as NSString
             guard let range = range(inRow: row, length: text.length) else { return nil }

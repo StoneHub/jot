@@ -175,8 +175,10 @@ final class LiveSelection: ObservableObject {
         let sameWords = shown.count == rows.count && zip(shown, rows).allSatisfy { $0.id == $1.id && $0.text == $1.text }
         rows = shown
         index = Dictionary(shown.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
-        // Called while SwiftUI builds the feed, so the published change waits for the next turn.
-        if !sameWords, selection != nil { Task { @MainActor in self.clear() } }
+        guard !sameWords, selection != nil else { return }
+        // Its offsets must not be painted on the new rows. This runs while SwiftUI builds the feed, so the published change waits for the next turn.
+        selection = nil
+        Task { @MainActor in self.changed() }
     }
 
     func attach(_ view: LiveRowTextView) {
@@ -186,6 +188,8 @@ final class LiveSelection: ObservableObject {
 
     func detach(_ view: LiveRowTextView) {
         if views[view.row]?.view === view { views[view.row] = nil }
+        // The feed left the screen: let go, which also stops watching the keys. SwiftUI is mid-update here, so on the next turn.
+        if views.isEmpty { Task { @MainActor in if self.views.isEmpty { self.clear() } } }
     }
 
     /// The selected words, one line per row; nil when nothing is selected.
@@ -237,7 +241,7 @@ final class LiveSelection: ObservableObject {
             let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: Date(timeIntervalSinceNow: 0.05),
                                         inMode: .eventTracking, dequeue: true)
             if next?.type == .leftMouseUp { break }
-            if let next { last = next } else if last === event || clip?.autoscroll(with: last) != true { continue }
+            if let next { last = next; clip?.autoscroll(with: next) } else if last === event || clip?.autoscroll(with: last) != true { continue }
             guard let mark = self.mark(at: last.locationInWindow), selection?.focus != mark else { continue }
             selection?.focus = mark
             changed()
@@ -256,7 +260,8 @@ final class LiveSelection: ObservableObject {
     }
 
     private func changed() {
-        let holds = tracking || selection?.isEmpty == false
+        // A drag that ends covering no words, such as from the end of one row into the gap below it, holds nothing.
+        let holds = tracking || text != nil
         if !holds { selection = nil }
         if holds != holdsFeed { holdsFeed = holds }
         for (row, box) in views {
@@ -270,20 +275,22 @@ final class LiveSelection: ObservableObject {
         view.paint(range.map { NSRange(location: $0.lowerBound, length: $0.count) })
     }
 
-    /// Scrolling can take the focused row out of the feed, and the window then has no view to send Copy to. While text is selected, ⌘C in that state copies it.
+    /// Scrolling can take the focused row out of the feed, and the window then has no view to send Copy or Escape to. While text is selected, ⌘C in that state copies it and Escape lets it go.
     private func watchKeys(_ watch: Bool) {
         if !watch, let keyMonitor { NSEvent.removeMonitor(keyMonitor); self.keyMonitor = nil }
         guard watch, keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.charactersIgnoringModifiers == "c" else { return event }
+            let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+            let copy = flags == .command && event.charactersIgnoringModifiers == "c", escape = flags.isEmpty && event.keyCode == 53
+            guard copy || escape else { return event }
             let number = event.windowNumber
             // Local monitors run on the main thread.
-            let copied = MainActor.assumeIsolated { () -> Bool in
+            let handled = MainActor.assumeIsolated { () -> Bool in
                 guard let self, let window = self.window, window.windowNumber == number, window.firstResponder === window, self.text != nil else { return false }
-                self.copy()
+                if copy { self.copy() } else { self.clear() }
                 return true
             }
-            return copied ? nil : event
+            return handled ? nil : event
         }
     }
 }
