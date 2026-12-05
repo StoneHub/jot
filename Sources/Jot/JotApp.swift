@@ -116,7 +116,11 @@ struct JotBrand: View {
 
 @MainActor
 final class JotDelegate: NSObject, NSApplicationDelegate {
+    #if DEBUG
+    let service = SpeechService(dependencies: DemoMode.dependencies ?? .live)
+    #else
     let service = SpeechService()
+    #endif
     let updater = AppUpdater()
     let setup = SetupFlow()
     private let appearance = JotAppearanceFollower()
