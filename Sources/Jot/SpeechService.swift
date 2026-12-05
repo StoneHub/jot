@@ -357,7 +357,7 @@ final class SpeechService: ObservableObject {
             // The lock comes before the store: only one Jot may open writable history and own capture.
             directoryLock = try DirectoryLock(directory: JotPaths.directory)
             // The key comes from the login keychain; an encrypted history without one stops here with its own notice.
-            let key = try StoreKeyStore.keyForOpening(directory: JotPaths.directory)
+            let key = try dependencies.historyKey(JotPaths.directory)
             let opened = try await storeExecutor.perform { try TranscriptStore(directory: JotPaths.directory, key: key) }
             library.store = opened
             // Diagnostics are best effort; a telemetry schema failure must not stop capture or history access.

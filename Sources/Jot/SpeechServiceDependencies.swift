@@ -24,6 +24,8 @@ struct SpeechServiceDependencies: Sendable {
     var unloadModels: @MainActor (SpeechPipeline) async -> Void = { await $0.unload() }
     var microphoneAuthorization: @MainActor () -> AVAuthorizationStatus = { AVCaptureDevice.authorizationStatus(for: .audio) }
     var requestMicrophoneAccess: @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) }
+    /// The key that opens the history in Jot's directory; the app's comes from the login keychain.
+    var historyKey: @MainActor (URL) throws -> StoreKey = { try StoreKeyStore.keyForOpening(directory: $0) }
 
     static let live = SpeechServiceDependencies(
         infer: { pipeline, job, tuning in try await pipeline.infer(job, tuning: tuning) },
