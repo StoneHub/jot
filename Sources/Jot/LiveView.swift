@@ -16,7 +16,8 @@ struct LiveView: View {
     @State private var titleDraft = ""
     @State private var working = false
     @State private var isVisible = false
-    @State private var selectedRows = Set<String>()
+    /// The text selected in the feed. While it holds any, the feed stays as it is.
+    @StateObject private var selection = LiveSelection()
     @State private var displayedCleanupRevision = 0
     /// The feed revision on screen; it changes whenever the feed's text does.
     @State private var displayedRevision = 0
@@ -70,7 +71,8 @@ struct LiveView: View {
         .onChange(of: shownID) { old, new in keepEarlier(leaving: old, for: new); showFeed() }
         .onChange(of: timeline.activeSessionID) { _, _ in clearedThrough = nil }
         .onChange(of: library.live.revision) { _, _ in refresh() }
-        .onChange(of: library.historyRevision) { _, _ in selectedRows.removeAll(); labelTarget = nil; earlier = []; refresh() }
+        .onChange(of: library.historyRevision) { _, _ in selection.clear(); labelTarget = nil; earlier = []; refresh() }
+        .onChange(of: selection.holdsFeed) { _, held in if !held { refresh() } }
         .sheet(item: $labelTarget) { target in
             SpeakerNameSheet(transcript: target, service: service, draft: $labelDraft,
                 onSave: { refresh(); labelTarget = nil },
@@ -142,7 +144,7 @@ struct LiveView: View {
         } else if !shown.isEmpty && !renaming && !naming {
             Button(copied ? "Copied" : "Copy all", action: copyAll).modifier(GlassButton())
                 .help("Copy every line on screen, with speakers and times.").accessibilityIdentifier("live-copy-all")
-            Button("Clear") { selectedRows.removeAll(); earlier = []; clearedThrough = shown.last.map { $0.startedAt.addingTimeInterval($0.startSeconds) } }
+            Button("Clear") { selection.clear(); earlier = []; clearedThrough = shown.last.map { $0.startedAt.addingTimeInterval($0.startSeconds) } }
                 .modifier(GlassButton())
                 .help("Hide what is on screen. Sessions keeps every line.").accessibilityIdentifier("live-clear")
         }
@@ -173,7 +175,8 @@ struct LiveView: View {
     }
 
     private func feed(_ rows: [Transcript]) -> some View {
-        GeometryReader { viewport in
+        selection.show(rows)
+        return GeometryReader { viewport in
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
@@ -183,6 +186,8 @@ struct LiveView: View {
                         }
                     }
                     .frame(maxWidth: 820, alignment: .leading).padding(.vertical, 4)
+                    // A click between rows or beside them lets the selection go; the rows and name chips take their own clicks first.
+                    .contentShape(Rectangle()).onTapGesture { selection.clear() }
                     .background(GeometryReader { content in
                         Color.clear.preference(key: FeedEndKey.self, value: content.frame(in: .named("feed")).maxY)
                     })
@@ -202,12 +207,8 @@ struct LiveView: View {
                 Text(row.startedAt.addingTimeInterval(row.startSeconds), format: .dateTime.hour().minute())
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }.frame(width: 150, alignment: .leading)
-            LiveTranscriptText(text: row.text, cleanupRevision: displayedCleanupRevision) { selected in
-                if selected { selectedRows.insert(row.id) }
-                else {
-                    if selectedRows.remove(row.id) != nil && selectedRows.isEmpty { refresh() }
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
+            LiveTranscriptText(text: row.text, cleanupRevision: displayedCleanupRevision, row: row.id, selection: selection)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -282,7 +283,7 @@ struct LiveView: View {
 
     /// Copies the feed unless text is selected, so a selection holds still until it is released.
     private func refresh() {
-        guard selectedRows.isEmpty else { return }
+        guard !selection.holdsFeed else { return }
         displayedCleanupRevision = library.live.cleanupRevision
         displayedRevision = library.live.revision
         rows = library.live.paragraphs

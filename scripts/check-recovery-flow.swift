@@ -149,10 +149,17 @@ struct RecoveryFlowChecks {
         let reopenedAttempt = try reopened.latestRecoverableDictationAttempt()
         precondition(reopenedAttempt?.text == expected, "Saved dictation did not survive reopening storage")
         print("PASS: 75-second hold persisted all 25 chunks before release; failed delivery retained across store reopen.")
-        let fullRead = await service.library.sessionParagraphs(service.timeline.activeSessionID!).map(\.text)
-        precondition(service.library.live.paragraphs.map(\.text) == fullRead, "Live differs from a full read of the session")
+        // Live keeps every saved row, so what it built row by row is compared with its own fresh read of the session.
+        let builtLive = service.library.live.paragraphs.map(\.text)
+        service.library.reloadLive()
+        await service.library.waitForReads()
+        precondition(service.library.live.paragraphs.map(\.text) == builtLive, "Live differs from a full read of the session")
         precondition(service.library.live.paragraphs.contains { $0.mode == "dictation" }, "Live did not show the saved dictation")
         print("PASS: Live adds each saved row and the held dictation as they are saved, matching a full read.")
+        // Listening heard the whole hold too. Sessions and exports show those words once, as the listening rows.
+        let reading = await service.library.sessionParagraphs(service.timeline.activeSessionID!)
+        precondition(reading.map(\.text) == [expected] && reading.allSatisfy { $0.mode == "ambient" }, "Sessions shows a hold that listening also heard twice")
+        print("PASS: Sessions shows a hold that listening also heard once.")
 
         // A tap while paused reaches cancelTap without begin(), with the finished attempt still current; it must not delete it.
         service.dictation.cancelTap()
