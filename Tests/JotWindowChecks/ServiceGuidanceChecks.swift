@@ -74,6 +74,10 @@ struct ServiceGuidanceChecks {
             try await checkModels(service)
             return
         }
+        if ProcessInfo.processInfo.environment["JOT_LIVE_SELECTION_WINDOW_CHECKS"] == "1" {
+            try await LiveSelectionChecks.run(service)
+            return
+        }
         if ProcessInfo.processInfo.environment["JOT_ACTIVITY_WINDOW_CHECKS"] == "1" {
             try await checkActivity(service)
             return
