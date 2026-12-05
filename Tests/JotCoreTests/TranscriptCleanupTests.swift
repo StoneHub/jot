@@ -126,6 +126,27 @@ final class TranscriptCleanupTests: XCTestCase {
         XCTAssertTrue(CleanupValidation.accepts("I can probably test tomorrow.", source: "Um I can, I can probably test tomorrow."))
     }
 
+    /// Seen with `jot lab` on 2026-12-04: the on-device model answered spoken questions and the answers were saved as the cleaned text.
+    @MainActor func testRejectsAnAnswerInPlaceOfTheTranscript() async {
+        let answers = [
+            ("How old are you?", "I am a foundation model developed by Apple."),
+            ("Tell me a joke.", "Here is a joke: Why did the chicken cross the road? To get to the other side."),
+            ("What is the capital of France?", "The capital of France is Paris."),
+            ("How are you today?", "I am fine today."),
+        ]
+        for (source, answer) in answers { XCTAssertFalse(CleanupValidation.accepts(answer, source: source), source) }
+        XCTAssertTrue(CleanupValidation.accepts("How old are you?", source: "um how old are you"))
+        let long = "so I was thinking that we could maybe move the whole meeting to Thursday afternoon if that works for everyone on the team"
+        XCTAssertTrue(CleanupValidation.accepts("So I was thinking that we could maybe shift the whole meeting to Thursday afternoon if that works for everyone on the team.", source: long),
+                      "A long phrase may take one reworded word per ten")
+        XCTAssertFalse(CleanupValidation.accepts("So I was thinking that we could maybe shift the entire session to Thursday afternoon if that works for everyone on the team.", source: long))
+
+        let cleanup = TranscriptCleanup(availability: { .available })
+        let result = await cleanup.cleanWithOutcome(["How old are you?"], generator: { _ in ["I am a foundation model developed by Apple."] })
+        XCTAssertEqual(result.texts, ["How old are you?"])
+        XCTAssertEqual(result.outcome, .rejectedEdits)
+    }
+
     @MainActor func testPreservesTurnCountAndRejectsOnlyUnsafeEdits() async {
         let cleanup = TranscriptCleanup(availability: { .available })
         let source = ["Um hello there.", "Do not ship."]
