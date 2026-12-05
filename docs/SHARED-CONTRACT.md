@@ -122,6 +122,7 @@ Where the apps still differ:
 | --- | --- | --- |
 | Input | Batches of transcript entries, returned as `texts` | One dictation up to 1,200 characters |
 | Control text | Not checked | Also rejects output containing `<think>` or `<|` |
+| New words | Also rejects output with more words absent from the source than one per 10 source words, split as in rule 3. This catches a model that answers the transcript instead of editing it. Text without spaces between words is one piece, so most edits to it are refused | Not checked |
 | Personal vocabulary | Applied to inserted dictation | Imported and kept, not applied (Android does not insert text yet) |
 
 Android's control text check is a good addition. Adding it to the shared rules takes version 2 of the corpus, because a Mac that ignored it would accept cases Android rejects. The prompts differ too, because their inputs differ, and they are not part of the contract. Their outputs are what the checks guard.
