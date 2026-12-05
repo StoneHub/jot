@@ -12,6 +12,14 @@ final class DictationInput {
         case targetChanged, shortcutCancelled, pasteUnavailable, selectionUnavailable
         case pressIgnored(shortcut: String, reason: String)
 
+        /// True when the hold's speech was saved but not typed, so the person needs to know where it went.
+        var speechRetained: Bool {
+            switch self {
+            case .noTextField, .secureField, .targetChanged, .shortcutCancelled: return true
+            default: return false
+            }
+        }
+
         var errorDescription: String? {
             switch self {
             case .accessibilityRequired: return "Allow Accessibility access to use dictation."

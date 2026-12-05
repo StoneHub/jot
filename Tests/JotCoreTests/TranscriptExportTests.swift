@@ -145,6 +145,22 @@ final class TranscriptExportTests: XCTestCase {
         XCTAssertEqual(TranscriptExport.sessionTimed([dictation]), [dictation])
     }
 
+    func testADictationAmbientAlsoHeardAppearsOnce() {
+        // A hold from 4s to 10s; ambient heard the same words in two rows with speakers.
+        let dictation = Transcript(sessionID: "s", startedAt: started.addingTimeInterval(4), startSeconds: 0, endSeconds: 6, text: "find a way to remove half the code", mode: "dictation")
+        let rows = [row(0, 2, "Morning.", speaker: "speaker-1"), dictation,
+                    row(4, 7, "find a way to remove", speaker: "speaker-1"), row(7, 10, "half the code", speaker: "speaker-1")]
+        XCTAssertEqual(TranscriptExport.readingParagraphs(rows, tuning: .init()).map(\.text), ["Morning.", "find a way to remove half the code"])
+        XCTAssertTrue(TranscriptExport.readingParagraphs(rows, tuning: .init()).allSatisfy { $0.mode == "ambient" })
+        let session = TranscriptSession(sessionID: "s", startedAt: started, lastTranscriptAt: started.addingTimeInterval(10), transcriptCount: 4)
+        let text = TranscriptExport.markdown(session: session, rows: rows)
+        XCTAssertFalse(text.contains("Unattributed"), text)
+        XCTAssertTrue(text.contains("3 segments"), text)
+        // Ambient that caught only a sliver keeps the dictation.
+        let sliver = [dictation, row(9, 10, "code", speaker: "speaker-1")]
+        XCTAssertEqual(TranscriptExport.readingParagraphs(sliver, tuning: .init()).map(\.mode), ["dictation", "ambient"])
+    }
+
     func testRowsThatCleanupEmptiedLeaveNoBlankParagraph() {
         let rows = [row(0, 1, "Hello.", speaker: "speaker-1"), row(1.2, 1.5, " ", speaker: "speaker-2"), row(5, 6, "", speaker: nil), row(9, 10, "Bye.", speaker: "speaker-1")]
         XCTAssertEqual(TranscriptExport.readingParagraphs(rows, tuning: .init()).map(\.text), ["Hello.", "Bye."])

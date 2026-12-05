@@ -156,6 +156,9 @@ final class SpeechService: ObservableObject {
     }
     @Published var showingSavedDictation = false
     @Published var recoveryNotice = ""
+    /// A short card by the pointer when a hold's speech was saved instead of typed; the notice alone sits inside Jot's window, where nobody is looking mid-dictation.
+    private let heldBackCard = SuggestionCard()
+    private var heldBackHide: Task<Void, Never>?
     @Published private(set) var cleanupAvailability = TranscriptCleanup.availability
 
     private var shortcutStateReady = false
@@ -333,6 +336,7 @@ final class SpeechService: ObservableObject {
         }
         result.onError = { [weak self] error in
             self?.notice = error.localizedDescription
+            if (error as? DictationInput.InputError)?.speechRetained == true { self?.showHeldBack(error.localizedDescription) }
             if self?.dictation.isActive == true {
                 self?.recoveryNotice = "Speech is still being saved. Choose Review saved dictation to copy it."
             }
@@ -803,6 +807,19 @@ final class SpeechService: ObservableObject {
     }
 
     /// A short tap discards the held intent, and a hold-only microphone stops.
+    /// Shows where a held-back dictation went for a few seconds near the pointer. Clicks pass through; the text stays in Review saved dictation.
+    func showHeldBack(_ reason: String) {
+        let pointer = NSEvent.mouseLocation
+        heldBackCard.show(text: reason, title: "Dictation saved, not typed", footer: "",
+                          at: CGRect(x: pointer.x, y: pointer.y, width: 1, height: 1))
+        heldBackHide?.cancel()
+        heldBackHide = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            self?.heldBackCard.hide()
+        }
+    }
+
     func holdDiscarded() {
         dictation.cancelTap()
         pausedHold.release()

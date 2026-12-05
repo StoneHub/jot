@@ -34,7 +34,7 @@ public enum TranscriptExport {
     /// The paragraphs Sessions shows and Markdown exports: rows put on the session's clock, rows that cleanup emptied left out, continuations folded, and rows merged at the tuning's paragraph pause.
     public static func readingParagraphs(_ rows: [Transcript], tuning: TranscriptionTuning) -> [Transcript] {
         let pause = tuning.bounded.paragraphPause
-        let spoken = sessionTimed(rows).filter(isSpoken)
+        let spoken = withoutHeardDictation(sessionTimed(rows).filter(isSpoken))
         return paragraphs(TranscriptGrouping.foldContinuations(spoken, gap: pause), mergeWithin: pause)
     }
 
@@ -53,6 +53,22 @@ public enum TranscriptExport {
         }
     }
 
+    /// Dictation needs listening on, so ambient capture also hears every hold. A dictation row whose time is at least half covered by ambient rows is the same speech twice; reading views keep the ambient rows, which carry speakers. SQLite keeps both.
+    /// Expects rows already on the session's clock (`sessionTimed`).
+    public static func withoutHeardDictation(_ rows: [Transcript]) -> [Transcript] {
+        let ambient = rows.filter { $0.mode == "ambient" && isSpoken($0) }
+        guard !ambient.isEmpty else { return rows }
+        return rows.filter { row in
+            guard row.mode == "dictation" else { return true }
+            let length = row.endSeconds - row.startSeconds
+            guard length > 0 else { return true }
+            let covered = ambient.reduce(0.0) { total, heard in
+                total + max(0, min(row.endSeconds, heard.endSeconds) - max(row.startSeconds, heard.startSeconds))
+            }
+            return covered < length / 2
+        }
+    }
+
     /// False for a row that phrase cleanup emptied; it has nothing to show.
     static func isSpoken(_ row: Transcript) -> Bool { !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -60,7 +76,7 @@ public enum TranscriptExport {
         let timed = sessionTimed(rows)
         let merged = readingParagraphs(timed, tuning: tuning)
         let duration = timed.map(\.endSeconds).max() ?? 0
-        let segments = timed.filter(isSpoken).count
+        let segments = withoutHeardDictation(timed.filter(isSpoken)).count
         var lines = ["# \(session.title ?? "Session") \(timestamp(session.startedAt))", "",
                      "Session \(session.sessionID). \(segments) segments, \(clock(duration)) of audio, ending \(timestamp(session.lastTranscriptAt)).",
                      "Speakers without a name are Jot's automatic groupings. Timestamps are offsets from session start.", ""]

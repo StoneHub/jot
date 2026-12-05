@@ -24,6 +24,9 @@ struct LiveView: View {
     @State private var pinned = true
     /// Set by Clear: lines up to this moment stay in the session but are hidden here.
     @State private var clearedThrough: Date?
+    /// Lines from sessions Live showed before this one, so a pause and resume keeps them on screen until Clear. Sessions keeps every line either way.
+    @State private var earlier: [Transcript] = []
+    @State private var copied = false
 
     private var running: Bool { service.ambientEnabled }
     /// The recording session, or the newest saved one while idle.
@@ -37,8 +40,9 @@ struct LiveView: View {
     /// Follow text replacements too, including equal-length edits and changes above the last row: the revision covers new and cleaned text, the count covers Clear and Show all.
     private var feedKey: [Int] { [displayedRevision, shown.count] }
     private var shown: [Transcript] {
-        guard let clearedThrough else { return rows }
-        return rows.filter { $0.startedAt.addingTimeInterval($0.startSeconds) > clearedThrough }
+        let all = earlier.filter { $0.sessionID != shownID } + rows
+        guard let clearedThrough else { return all }
+        return all.filter { $0.startedAt.addingTimeInterval($0.startSeconds) > clearedThrough }
     }
 
     var body: some View {
@@ -56,17 +60,17 @@ struct LiveView: View {
                 idleHint
                 if !shown.isEmpty {
                     Text("Last session").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    feed(Array(shown.suffix(5)))
+                    feed(shown)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(WindowVisibility { isVisible = $0 })
         .onAppear(perform: showFeed)
-        .onChange(of: shownID) { _, _ in showFeed() }
+        .onChange(of: shownID) { old, new in keepEarlier(leaving: old, for: new); showFeed() }
         .onChange(of: timeline.activeSessionID) { _, _ in clearedThrough = nil }
         .onChange(of: library.live.revision) { _, _ in refresh() }
-        .onChange(of: library.historyRevision) { _, _ in selectedRows.removeAll(); labelTarget = nil; refresh() }
+        .onChange(of: library.historyRevision) { _, _ in selectedRows.removeAll(); labelTarget = nil; earlier = []; refresh() }
         .sheet(item: $labelTarget) { target in
             SpeakerNameSheet(transcript: target, service: service, draft: $labelDraft,
                 onSave: { refresh(); labelTarget = nil },
@@ -136,7 +140,9 @@ struct LiveView: View {
             Button("Show all") { clearedThrough = nil }.modifier(GlassButton())
                 .help("Show the lines Clear hid.").accessibilityIdentifier("live-show-all")
         } else if !shown.isEmpty && !renaming && !naming {
-            Button("Clear") { selectedRows.removeAll(); clearedThrough = shown.last.map { $0.startedAt.addingTimeInterval($0.startSeconds) } }
+            Button(copied ? "Copied" : "Copy all", action: copyAll).modifier(GlassButton())
+                .help("Copy every line on screen, with speakers and times.").accessibilityIdentifier("live-copy-all")
+            Button("Clear") { selectedRows.removeAll(); earlier = []; clearedThrough = shown.last.map { $0.startedAt.addingTimeInterval($0.startSeconds) } }
                 .modifier(GlassButton())
                 .help("Hide what is on screen. Sessions keeps every line.").accessibilityIdentifier("live-clear")
         }
@@ -171,7 +177,10 @@ struct LiveView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(rows) { row in line(row).id(row.id) }
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                            if index > 0, rows[index - 1].sessionID != row.sessionID { sessionBreak(after: rows[index - 1]) }
+                            line(row).id(row.id)
+                        }
                     }
                     .frame(maxWidth: 820, alignment: .leading).padding(.vertical, 4)
                     .background(GeometryReader { content in
@@ -202,6 +211,16 @@ struct LiveView: View {
         }
     }
 
+    /// Marks where a pause ended one session and the next began.
+    private func sessionBreak(after row: Transcript) -> some View {
+        HStack(spacing: 10) {
+            Rectangle().fill(.secondary.opacity(0.3)).frame(height: 1)
+            Text("Paused \(row.startedAt.addingTimeInterval(row.endSeconds).formatted(.dateTime.hour().minute()))")
+                .font(.caption.weight(.medium)).foregroundStyle(.secondary).fixedSize()
+            Rectangle().fill(.secondary.opacity(0.3)).frame(height: 1)
+        }.padding(.vertical, 2).accessibilityIdentifier("live-session-break")
+    }
+
     /// Solid for a named speaker, dashed in the accent color for one still waiting on a name; both open the naming sheet.
     @ViewBuilder private func speakerChip(_ row: Transcript) -> some View {
         if let speaker = row.speakerID, speaker != "overlap" {
@@ -227,6 +246,32 @@ struct LiveView: View {
         .padding(.horizontal, 10).padding(.vertical, 4)
         .foregroundStyle(color ?? Color.primary)
         .background((color ?? Color.primary).opacity(color == nil ? 0.08 : 0.16), in: Capsule())
+    }
+
+    /// Keeps the session Live is leaving on screen above the next one; the newest few hundred lines only.
+    private func keepEarlier(leaving old: String?, for new: String?) {
+        guard let old, old != new else { return }
+        let leaving = rows.filter { $0.sessionID == old }
+        var seen = Set<String>()
+        earlier = (earlier + leaving)
+            .filter { $0.sessionID != new && seen.insert($0.id).inserted }
+            .sorted { $0.startedAt.addingTimeInterval($0.startSeconds) < $1.startedAt.addingTimeInterval($1.startSeconds) }
+            .suffix(400).map { $0 }
+    }
+
+    private func copyAll() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(Self.plainText(shown), forType: .string)
+        copied = true
+        Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+    }
+
+    /// One line per row: time, speaker, text, the way a person would paste a conversation.
+    static func plainText(_ rows: [Transcript]) -> String {
+        rows.map { row in
+            let time = row.startedAt.addingTimeInterval(row.startSeconds).formatted(.dateTime.hour().minute())
+            return "[\(time)] \(TranscriptExport.speakerName(row)): \(row.text)"
+        }.joined(separator: "\n")
     }
 
     /// Reads a session only when Live switches to it; after that the feed keeps itself current.
