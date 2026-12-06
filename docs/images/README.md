@@ -1,6 +1,12 @@
 # README screenshots
 
-Screenshots come from the installed Jot app. Resource figures and sidebar counts are momentary snapshots, not benchmarks or sample data.
+Screenshots come from the installed Jot app, or from the [demo copy](../DEMO.md) where noted. Resource figures and sidebar counts are momentary snapshots, not benchmarks or sample data.
+
+## December 6, 2026
+
+- `jot-live.png`: the README's main picture. Live following a meeting named "Earnest, Act 1", in the demo copy built from `main` at bb280b1. The demo copy heard LibriVox's public-domain reading of *The Importance of Being Earnest* (the `interview` excerpt) instead of the microphone, and its two speakers were named Lady Bracknell and Jack with `jot label`. It used a fresh demo history, so no other sessions, people or dictations exist. Captured with `screencapture -l` of the window alone, without taking focus, and scaled down; no other edits.
+
+The Microphone picker shows its collapsed label only. Dark appearance and the blue system accent are this Mac's settings.
 
 ## October 2, 2026
 
