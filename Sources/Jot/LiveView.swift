@@ -51,11 +51,12 @@ struct LiveView: View {
     }
     private var active: Bool { running || service.meetingTitle != nil }
     /// Who has spoken in the session on screen, for the rail.
-    private var speakers: [SpeakerShare] { SpeakerShare.shares(shown.filter { $0.sessionID == shownID }) }
+    /// Clear does not change it: the shares are the whole session's.
+    private var speakers: [SpeakerShare] { SpeakerShare.shares(rows) }
     private var showsRail: Bool { active && wide && !speakers.isEmpty }
-    /// One color per speaker by order of first appearance. Lines Clear hid still count, so Clear does not recolor anyone.
+    /// One color per speaker by order of first appearance, this session's speakers first, so neither Clear nor an earlier session above recolors them.
     private var colors: [String: Color] {
-        Dictionary(uniqueKeysWithValues: SpeakerShare.shares(everything).map { ($0.id, JotTheme.speaker($0.slot)) })
+        Dictionary(uniqueKeysWithValues: SpeakerShare.shares(rows + earlier).map { ($0.id, JotTheme.speaker($0.slot)) })
     }
     /// The newest line stands out only while the reader is following along: recording, at the end of the feed, nothing selected.
     private var following: Bool { active && pinned && !selection.holdsFeed }
@@ -64,14 +65,14 @@ struct LiveView: View {
         VStack(alignment: .leading, spacing: 18) {
             header
             if running || service.meetingTitle != nil {
-                if shown.isEmpty && clearedThrough != nil {
-                    Text("Cleared. New lines appear here.").font(.callout).foregroundStyle(.secondary)
-                    Spacer()
-                } else {
-                    HStack(alignment: .top, spacing: 20) {
+                HStack(alignment: .top, spacing: 20) {
+                    if shown.isEmpty && clearedThrough != nil {
+                        Text("Cleared. New lines appear here.").font(.callout).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    } else {
                         feed(shown)
-                        if showsRail { rail }
                     }
+                    if showsRail { rail }
                 }
             } else {
                 Text("Not listening").font(.callout).foregroundStyle(.secondary)
@@ -201,15 +202,17 @@ struct LiveView: View {
         return GeometryReader { viewport in
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 16) {
                         ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                             if index > 0, rows[index - 1].sessionID != row.sessionID { sessionBreak(after: rows[index - 1]) }
                             line(row, color: SpeakerShare.key(row).flatMap { colors[$0] }, now: row.id == newest)
-                                .opacity(following && newest != nil && row.id != newest ? 0.6 : 1)
+                                // Earlier lines step back, the last two less than the rest.
+                                .opacity(following && newest != nil && row.id != newest ? (rows.count - 1 - index <= 2 ? 0.62 : 0.45) : 1)
                                 .id(row.id)
                         }
                     }
-                    .frame(maxWidth: 820, alignment: .leading).padding(.vertical, 4)
+                    // A short feed starts under the header; a full one keeps its end in view.
+                    .frame(maxWidth: 820, minHeight: max(0, viewport.size.height - 8), alignment: .topLeading).padding(.vertical, 4)
                     // A click between rows or beside them lets the selection go; the rows and name chips take their own clicks first.
                     .contentShape(Rectangle()).onTapGesture { selection.clear() }
                     .background(GeometryReader { content in
@@ -228,46 +231,49 @@ struct LiveView: View {
     private func line(_ row: Transcript, color: Color?, now: Bool) -> some View {
         VStack(alignment: .leading, spacing: now ? 6 : 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                speakerChip(row, color: color)
+                speakerChip(row, color: color, now: now)
                 Text(row.startedAt.addingTimeInterval(row.startSeconds), format: .dateTime.hour().minute())
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
             }
             LiveTranscriptText(text: row.text, cleanupRevision: displayedCleanupRevision, row: row.id, selection: selection,
                                size: now ? JotTheme.Display.liveNow : JotTheme.Display.liveEarlier)
                 .frame(maxWidth: .infinity, alignment: .leading)
-        }.padding(.top, now ? 10 : 0)
+        }.padding(.top, now ? 18 : 0)
     }
 
     /// Each speaker of this session with a share of the talking; the ring marks who spoke last. A name opens the naming sheet.
     private var rail: some View {
-        let colors = colors, last = shown.last.flatMap(SpeakerShare.key)
-        return VStack(alignment: .leading, spacing: 16) {
+        let colors = colors, last = rows.last.flatMap(SpeakerShare.key)
+        return VStack(alignment: .leading, spacing: 12) {
             Text("Speakers").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             ForEach(speakers) { speaker in
                 let color = colors[speaker.id] ?? accent
                 Button {
-                    guard let row = shown.last(where: { SpeakerShare.key($0) == speaker.id }) else { return }
+                    guard let row = rows.last(where: { SpeakerShare.key($0) == speaker.id }) else { return }
                     labelDraft = row.speakerLabel ?? ""; labelTarget = row
                 } label: {
                     VStack(alignment: .leading, spacing: 7) {
                         HStack(spacing: 8) {
-                            Circle().fill(color).frame(width: 9, height: 9)
-                                .background(Circle().fill(color.opacity(speaker.id == last ? 0.3 : 0)).frame(width: 17, height: 17))
+                            ZStack {
+                                Circle().fill(color.opacity(speaker.id == last ? 0.25 : 0))
+                                Circle().fill(color).frame(width: 8, height: 8)
+                            }.frame(width: 15, height: 15)
                             Text(speaker.name).font(.callout.weight(.semibold)).lineLimit(1)
                             Spacer(minLength: 4)
                             Text(speaker.share, format: .percent.precision(.fractionLength(0)))
                                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
-                        Capsule().fill(Color.primary.opacity(JotTheme.Tint.chip)).frame(height: 5)
-                            .overlay(alignment: .leading) { Capsule().fill(color).scaleEffect(x: max(0.02, speaker.share), y: 1, anchor: .leading) }
-                            .clipShape(Capsule())
+                        GeometryReader { bar in
+                            Capsule().fill(Color.primary.opacity(JotTheme.Tint.chip))
+                                .overlay(alignment: .leading) { Capsule().fill(color).frame(width: max(4, bar.size.width * speaker.share)) }
+                        }.frame(height: 4)
                     }.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).help("Name or rename this speaker")
                 .accessibilityLabel("\(speaker.name), \(Int((speaker.share * 100).rounded())) percent of the talking")
             }
         }
-        .frame(width: 180, alignment: .leading)
+        .frame(width: 196, alignment: .leading)
         .padding(JotTheme.Padding.row)
         .modifier(GlassSurface(accent: JotTheme.Tint.card, radius: JotTheme.Radius.card))
         .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: speakers)
@@ -284,18 +290,20 @@ struct LiveView: View {
         }.padding(.vertical, 2).accessibilityIdentifier("live-session-break")
     }
 
-    /// The name in the speaker's color, dashed around for one still waiting on a name; both open the naming sheet.
-    @ViewBuilder private func speakerChip(_ row: Transcript, color: Color?) -> some View {
+    /// The name in the speaker's color; every name opens the naming sheet. One still waiting on a name asks for it in a dashed pill,
+    /// on the newest line only while recording, so the question is asked once and not down the whole feed.
+    @ViewBuilder private func speakerChip(_ row: Transcript, color: Color?, now: Bool) -> some View {
         let accent = color ?? accent
         if let speaker = row.speakerID, speaker != "overlap" {
             let named = !(row.speakerLabel ?? "").isEmpty
             Button { labelDraft = row.speakerLabel ?? ""; labelTarget = row } label: {
-                Text(named ? TranscriptExport.speakerName(row) : "\(TranscriptExport.speakerName(row)) · name?")
-                    .font(.caption.weight(.semibold)).lineLimit(1)
-                    .padding(.horizontal, named ? 0 : 9).padding(.vertical, 3)
+                let pill = !named && (now || !active)
+                Text(pill ? "\(TranscriptExport.speakerName(row)) · name?" : TranscriptExport.speakerName(row))
+                    .font((now ? Font.subheadline : .caption).weight(.semibold)).lineLimit(1)
+                    .padding(.horizontal, pill ? 9 : 0).padding(.vertical, pill ? 3 : 0)
                     .foregroundStyle(accent)
-                    .background(accent.opacity(named ? 0 : 0.12), in: Capsule())
-                    .overlay(Capsule().strokeBorder(accent.opacity(named ? 0 : 0.7), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
+                    .background(accent.opacity(pill ? 0.12 : 0), in: Capsule())
+                    .overlay(Capsule().strokeBorder(accent.opacity(pill ? 0.7 : 0), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
             }.buttonStyle(.plain).help(named ? "Rename this speaker" : "Name this speaker")
         } else {
             Text(TranscriptExport.speakerName(row)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)

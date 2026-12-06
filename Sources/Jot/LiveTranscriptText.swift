@@ -94,6 +94,15 @@ final class LiveRowTextView: NSTextView {
     weak var selection: LiveSelection?
     var row = ""
 
+    /// Wraps to the width the row is given. SwiftUI measures a row at several widths and the last one measured is not always
+    /// the one it places, which left the words wrapped for a wider feed and cut off at the edge when the feed narrowed.
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        guard let textContainer, newSize.width > 0, textContainer.containerSize.width != newSize.width else { return }
+        textContainer.containerSize = NSSize(width: newSize.width, height: .greatestFiniteMagnitude)
+        needsDisplay = true
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard let selection else { return super.mouseDown(with: event) }
         selection.track(from: self, with: event)

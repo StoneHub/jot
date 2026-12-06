@@ -47,7 +47,12 @@ enum JotTheme {
     }
 
     /// One color per speaker in Live, by order of first appearance; a fifth speaker starts over.
-    static let speakers: [Color] = [.orange, .blue, .green, .purple]
+    /// The system colors on a dark window; darkened on a light one, where orange and green are too pale for small text.
+    static let speakers: [Color] = [NSColor.systemOrange, .systemBlue, .systemGreen, .systemPurple].map { base in
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? base : base.blended(withFraction: 0.35, of: .black) ?? base
+        })
+    }
     static func speaker(_ slot: Int) -> Color { speakers[slot % speakers.count] }
 }
 
