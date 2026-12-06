@@ -388,6 +388,7 @@
 		B59548A3A6707222421810CF /* VocabularyTransfer.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC6C2F4DF58BDF92B957904F /* VocabularyTransfer.swift */; };
 		B59F8FF8754066A4E21E0AED /* ScreenText.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2489F7534B23FECFD6C1A472 /* ScreenText.swift */; };
 		B60324BDAD436C13A805A5B8 /* CaptureController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C898180408412523C4E31E37 /* CaptureController.swift */; };
+		B616B823FF7392CCB2D13A1D /* SpeakerShare.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC902D0A58264FD566C72883 /* SpeakerShare.swift */; };
 		B64E540EDB82AA0DA92AEE1A /* SpeechServiceDependencies.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDAC26C059DEAE2398D1B2F3 /* SpeechServiceDependencies.swift */; };
 		B7C00EECBE6C6878B253E962 /* MicrophoneCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF1B77AE53082548A951DF56 /* MicrophoneCapture.swift */; };
 		B8375EF5701D6ACC915D64F2 /* AudioConfigurationChangeFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = ABF19F7C8406F23ECE65D4FB /* AudioConfigurationChangeFilter.swift */; };
@@ -949,6 +950,7 @@
 		CB6E256A850442363324D5A8 /* TranscriptRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptRows.swift; sourceTree = "<group>"; };
 		CBDB9C8F81FE456A8328BCE4 /* TranscriptStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptStore.swift; sourceTree = "<group>"; };
 		CC64597B254BF3A8DD99E8C1 /* MicrophoneInputSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MicrophoneInputSearch.swift; sourceTree = "<group>"; };
+		CC902D0A58264FD566C72883 /* SpeakerShare.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeakerShare.swift; sourceTree = "<group>"; };
 		CE390AF5C97475F71AD2918D /* DictationInput+Accessibility.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DictationInput+Accessibility.swift"; sourceTree = "<group>"; };
 		CE39A1C13AA390696EEF9B6B /* RecognitionCommitWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecognitionCommitWindow.swift; sourceTree = "<group>"; };
 		CF344F7E5776F61E5C4A985D /* AudioInputDevice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioInputDevice.swift; sourceTree = "<group>"; };
@@ -1396,6 +1398,7 @@
 				CAF736D13A8D0B0B5B88B3D6 /* SpeakerPassRelabel.swift */,
 				3A5260FABD83BB1B61C7AA29 /* SpeakerPassResult.swift */,
 				6426715E1DD091B61B49DB51 /* SpeakerPassStore.swift */,
+				CC902D0A58264FD566C72883 /* SpeakerShare.swift */,
 				1DFE0CCD0F6036B7750C437D /* SpeechTurn.swift */,
 				1E39D1A4A4A7BB017D27321C /* SpokenSymbols.swift */,
 				A0AFCA46E275997764AE8EFC /* SQLiteConnection.swift */,
@@ -2067,6 +2070,7 @@
 				B8963CAA9974229526F3C449 /* SpeakerPassRelabel.swift in Sources */,
 				FDDFD60A787B8C6899F75E1C /* SpeakerPassResult.swift in Sources */,
 				826FA796B9F9ADF21CBC9447 /* SpeakerPassStore.swift in Sources */,
+				B616B823FF7392CCB2D13A1D /* SpeakerShare.swift in Sources */,
 				AB8A6B38E0D06567E02DB5BD /* SpeechTurn.swift in Sources */,
 				EE75EF752825E1DE720DADAF /* SpokenSymbols.swift in Sources */,
 				ADBAF5FCAC85EDB42A458054 /* StatusReport.swift in Sources */,

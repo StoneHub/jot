@@ -12,9 +12,11 @@ struct LiveTranscriptText: NSViewRepresentable {
     let cleanupRevision: Int
     let row: String
     let selection: LiveSelection
+    var size = JotTheme.Display.liveEarlier
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeCoordinator() -> Coordinator { Coordinator() }
+    private var font: NSFont { .systemFont(ofSize: size, weight: size > JotTheme.Display.liveEarlier ? .semibold : .regular) }
 
     func makeNSView(context: Context) -> LiveRowTextView {
         let view = LiveRowTextView(frame: .zero)
@@ -22,8 +24,8 @@ struct LiveTranscriptText: NSViewRepresentable {
         view.drawsBackground = false; view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = false
-        view.isHorizontallyResizable = false; view.isVerticallyResizable = true
-        view.font = .systemFont(ofSize: 13); view.textColor = .labelColor
+        view.isHorizontallyResizable = false; view.isVerticallyResizable = false
+        view.textColor = .labelColor
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.wantsLayer = true
         view.layer?.cornerRadius = 4
@@ -33,7 +35,7 @@ struct LiveTranscriptText: NSViewRepresentable {
     }
 
     func updateNSView(_ view: LiveRowTextView, context: Context) {
-        context.coordinator.receive(text, revision: cleanupRevision, reduceMotion: reduceMotion)
+        context.coordinator.receive(text, font: font, revision: cleanupRevision, reduceMotion: reduceMotion)
         // After the text, so the selection is painted on the words now shown.
         if view.row != row { view.selection?.detach(view) }
         view.row = row; view.selection = selection
@@ -44,25 +46,39 @@ struct LiveTranscriptText: NSViewRepresentable {
         view.selection?.detach(view)
     }
 
+    /// The height the words need at a width, worked out apart from the view: SwiftUI asks about widths it never places,
+    /// so the view's own layout follows only the width it is given (`LiveRowTextView.setFrameSize`).
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: LiveRowTextView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width > 0, let container = view.textContainer,
-              let layout = view.layoutManager else { return nil }
-        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-        layout.ensureLayout(for: container)
-        return CGSize(width: width, height: max(17, ceil(layout.usedRect(for: container).height)))
+        guard let width = proposal.width, width > 0 else { return nil }
+        return CGSize(width: width, height: max(17, context.coordinator.height(of: text, font: font, width: width)))
     }
 
     @MainActor
     final class Coordinator {
         weak var textView: NSTextView?
         private var revision: Int?
+        private var font: NSFont?
+        private let storage = NSTextStorage(), layout = NSLayoutManager(), container = NSTextContainer(size: .zero)
+
+        init() {
+            container.lineFragmentPadding = 0
+            layout.addTextContainer(container)
+            storage.addLayoutManager(layout)
+        }
+
+        func height(of text: String, font: NSFont, width: CGFloat) -> CGFloat {
+            storage.setAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+            container.size = NSSize(width: width, height: .greatestFiniteMagnitude)
+            layout.ensureLayout(for: container)
+            return ceil(layout.usedRect(for: container).height)
+        }
 
         /// Live holds the feed still while text is selected, so new text never arrives under a selection.
-        func receive(_ text: String, revision nextRevision: Int, reduceMotion: Bool) {
+        func receive(_ text: String, font nextFont: NSFont, revision nextRevision: Int, reduceMotion: Bool) {
             guard let view = textView else { return }
-            let animate = revision != nil && revision != nextRevision && !view.string.isEmpty && !reduceMotion
+            let animate = revision != nil && revision != nextRevision && !view.string.isEmpty && view.string != text && !reduceMotion
             revision = nextRevision
-            guard view.string != text else { return }
+            guard view.string != text || font != nextFont else { return }
             if animate {
                 let transition = CATransition()
                 transition.type = .fade; transition.duration = 0.28
@@ -79,7 +95,10 @@ struct LiveTranscriptText: NSViewRepresentable {
                     layer.add(wash, forKey: "phrase-cleanup-wash")
                 }
             }
-            view.string = text
+            if view.string != text { view.string = text }
+            // After the words, and for all of them: new text takes the first character's font, which for an emoji or a script
+            // the system font lacks is a substitute, and the row would then wrap differently from its measured height.
+            font = nextFont; view.font = nextFont
             view.invalidateIntrinsicContentSize()
         }
     }
@@ -90,6 +109,14 @@ struct LiveTranscriptText: NSViewRepresentable {
 final class LiveRowTextView: NSTextView {
     weak var selection: LiveSelection?
     var row = ""
+
+    /// Wraps to the width the row is given, whatever widths SwiftUI asked about before placing it.
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        guard let textContainer, newSize.width > 0, textContainer.containerSize.width != newSize.width else { return }
+        textContainer.containerSize = NSSize(width: newSize.width, height: .greatestFiniteMagnitude)
+        needsDisplay = true
+    }
 
     override func mouseDown(with event: NSEvent) {
         guard let selection else { return super.mouseDown(with: event) }

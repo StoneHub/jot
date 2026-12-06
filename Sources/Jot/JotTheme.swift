@@ -41,7 +41,19 @@ enum JotTheme {
         static let brand = Font.system(size: 23, weight: .semibold, design: .rounded)
         static let stat = Font.system(size: 42, weight: .semibold, design: .rounded)
         static let identityIcon = Font.system(size: 34)
+        /// Live's transcript text, in points: the line being added to, and the earlier ones.
+        static let liveNow: CGFloat = 24
+        static let liveEarlier: CGFloat = 13
     }
+
+    /// One color per speaker in Live, by order of first appearance; a fifth speaker starts over.
+    /// The system colors on a dark window; darkened on a light one, where orange and green are too pale for small text.
+    static let speakers: [Color] = [NSColor.systemOrange, .systemBlue, .systemGreen, .systemPurple].map { base in
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? base : base.blended(withFraction: 0.35, of: .black) ?? base
+        })
+    }
+    static func speaker(_ slot: Int) -> Color { speakers[slot % speakers.count] }
 }
 
 private struct JotAccentKey: EnvironmentKey {
