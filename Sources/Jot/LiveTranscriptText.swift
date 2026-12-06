@@ -16,6 +16,7 @@ struct LiveTranscriptText: NSViewRepresentable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeCoordinator() -> Coordinator { Coordinator() }
+    private var font: NSFont { .systemFont(ofSize: size, weight: size > JotTheme.Display.liveEarlier ? .semibold : .regular) }
 
     func makeNSView(context: Context) -> LiveRowTextView {
         let view = LiveRowTextView(frame: .zero)
@@ -23,7 +24,7 @@ struct LiveTranscriptText: NSViewRepresentable {
         view.drawsBackground = false; view.textContainerInset = .zero
         view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = false
-        view.isHorizontallyResizable = false; view.isVerticallyResizable = true
+        view.isHorizontallyResizable = false; view.isVerticallyResizable = false
         view.textColor = .labelColor
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.wantsLayer = true
@@ -34,7 +35,6 @@ struct LiveTranscriptText: NSViewRepresentable {
     }
 
     func updateNSView(_ view: LiveRowTextView, context: Context) {
-        let font = NSFont.systemFont(ofSize: size, weight: size > JotTheme.Display.liveEarlier ? .semibold : .regular)
         if view.font != font { view.font = font; view.invalidateIntrinsicContentSize() }
         context.coordinator.receive(text, revision: cleanupRevision, reduceMotion: reduceMotion)
         // After the text, so the selection is painted on the words now shown.
@@ -47,18 +47,31 @@ struct LiveTranscriptText: NSViewRepresentable {
         view.selection?.detach(view)
     }
 
+    /// The height the words need at a width, worked out apart from the view: SwiftUI asks about widths it never places,
+    /// so the view's own layout follows only the width it is given (`LiveRowTextView.setFrameSize`).
     func sizeThatFits(_ proposal: ProposedViewSize, nsView view: LiveRowTextView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width > 0, let container = view.textContainer,
-              let layout = view.layoutManager else { return nil }
-        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-        layout.ensureLayout(for: container)
-        return CGSize(width: width, height: max(17, ceil(layout.usedRect(for: container).height)))
+        guard let width = proposal.width, width > 0 else { return nil }
+        return CGSize(width: width, height: max(17, context.coordinator.height(of: text, font: font, width: width)))
     }
 
     @MainActor
     final class Coordinator {
         weak var textView: NSTextView?
         private var revision: Int?
+        private let storage = NSTextStorage(), layout = NSLayoutManager(), container = NSTextContainer(size: .zero)
+
+        init() {
+            container.lineFragmentPadding = 0
+            layout.addTextContainer(container)
+            storage.addLayoutManager(layout)
+        }
+
+        func height(of text: String, font: NSFont, width: CGFloat) -> CGFloat {
+            storage.setAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+            container.size = NSSize(width: width, height: .greatestFiniteMagnitude)
+            layout.ensureLayout(for: container)
+            return ceil(layout.usedRect(for: container).height)
+        }
 
         /// Live holds the feed still while text is selected, so new text never arrives under a selection.
         func receive(_ text: String, revision nextRevision: Int, reduceMotion: Bool) {
@@ -94,8 +107,7 @@ final class LiveRowTextView: NSTextView {
     weak var selection: LiveSelection?
     var row = ""
 
-    /// Wraps to the width the row is given. SwiftUI measures a row at several widths and the last one measured is not always
-    /// the one it places, which left the words wrapped for a wider feed and cut off at the edge when the feed narrowed.
+    /// Wraps to the width the row is given, whatever widths SwiftUI asked about before placing it.
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         guard let textContainer, newSize.width > 0, textContainer.containerSize.width != newSize.width else { return }
