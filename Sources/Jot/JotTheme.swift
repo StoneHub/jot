@@ -41,7 +41,14 @@ enum JotTheme {
         static let brand = Font.system(size: 23, weight: .semibold, design: .rounded)
         static let stat = Font.system(size: 42, weight: .semibold, design: .rounded)
         static let identityIcon = Font.system(size: 34)
+        /// Live's transcript text, in points: the line being added to, and the earlier ones.
+        static let liveNow: CGFloat = 24
+        static let liveEarlier: CGFloat = 13
     }
+
+    /// One color per speaker in Live, by order of first appearance; a fifth speaker starts over.
+    static let speakers: [Color] = [.orange, .blue, .green, .purple]
+    static func speaker(_ slot: Int) -> Color { speakers[slot % speakers.count] }
 }
 
 private struct JotAccentKey: EnvironmentKey {

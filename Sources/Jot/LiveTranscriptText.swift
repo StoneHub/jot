@@ -12,6 +12,7 @@ struct LiveTranscriptText: NSViewRepresentable {
     let cleanupRevision: Int
     let row: String
     let selection: LiveSelection
+    var size = JotTheme.Display.liveEarlier
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -23,7 +24,7 @@ struct LiveTranscriptText: NSViewRepresentable {
         view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = false
         view.isHorizontallyResizable = false; view.isVerticallyResizable = true
-        view.font = .systemFont(ofSize: 13); view.textColor = .labelColor
+        view.textColor = .labelColor
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.wantsLayer = true
         view.layer?.cornerRadius = 4
@@ -33,6 +34,8 @@ struct LiveTranscriptText: NSViewRepresentable {
     }
 
     func updateNSView(_ view: LiveRowTextView, context: Context) {
+        let font = NSFont.systemFont(ofSize: size, weight: size > JotTheme.Display.liveEarlier ? .semibold : .regular)
+        if view.font != font { view.font = font; view.invalidateIntrinsicContentSize() }
         context.coordinator.receive(text, revision: cleanupRevision, reduceMotion: reduceMotion)
         // After the text, so the selection is painted on the words now shown.
         if view.row != row { view.selection?.detach(view) }
