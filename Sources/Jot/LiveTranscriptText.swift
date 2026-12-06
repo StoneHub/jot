@@ -35,8 +35,7 @@ struct LiveTranscriptText: NSViewRepresentable {
     }
 
     func updateNSView(_ view: LiveRowTextView, context: Context) {
-        if view.font != font { view.font = font; view.invalidateIntrinsicContentSize() }
-        context.coordinator.receive(text, revision: cleanupRevision, reduceMotion: reduceMotion)
+        context.coordinator.receive(text, font: font, revision: cleanupRevision, reduceMotion: reduceMotion)
         // After the text, so the selection is painted on the words now shown.
         if view.row != row { view.selection?.detach(view) }
         view.row = row; view.selection = selection
@@ -58,6 +57,7 @@ struct LiveTranscriptText: NSViewRepresentable {
     final class Coordinator {
         weak var textView: NSTextView?
         private var revision: Int?
+        private var font: NSFont?
         private let storage = NSTextStorage(), layout = NSLayoutManager(), container = NSTextContainer(size: .zero)
 
         init() {
@@ -74,11 +74,11 @@ struct LiveTranscriptText: NSViewRepresentable {
         }
 
         /// Live holds the feed still while text is selected, so new text never arrives under a selection.
-        func receive(_ text: String, revision nextRevision: Int, reduceMotion: Bool) {
+        func receive(_ text: String, font nextFont: NSFont, revision nextRevision: Int, reduceMotion: Bool) {
             guard let view = textView else { return }
-            let animate = revision != nil && revision != nextRevision && !view.string.isEmpty && !reduceMotion
+            let animate = revision != nil && revision != nextRevision && !view.string.isEmpty && view.string != text && !reduceMotion
             revision = nextRevision
-            guard view.string != text else { return }
+            guard view.string != text || font != nextFont else { return }
             if animate {
                 let transition = CATransition()
                 transition.type = .fade; transition.duration = 0.28
@@ -95,7 +95,10 @@ struct LiveTranscriptText: NSViewRepresentable {
                     layer.add(wash, forKey: "phrase-cleanup-wash")
                 }
             }
-            view.string = text
+            if view.string != text { view.string = text }
+            // After the words, and for all of them: new text takes the first character's font, which for an emoji or a script
+            // the system font lacks is a substitute, and the row would then wrap differently from its measured height.
+            font = nextFont; view.font = nextFont
             view.invalidateIntrinsicContentSize()
         }
     }
