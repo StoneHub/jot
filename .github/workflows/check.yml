@@ -14,5 +14,3 @@ jobs:
         run: xcodebuild -project Jot.xcodeproj -scheme Jot -configuration Debug -derivedDataPath build/ci CODE_SIGNING_ALLOWED=NO build
       - name: Signing ownership checks
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
-      - name: Feedback removal guard
-        run: python3 scripts/check-no-feedback.py

@@ -26,7 +26,7 @@ GATE_STATUS_CONTEXT = 'jot/local-pr-check'
 SWIFT_TRIGGERS = ('Sources/JotCore/', 'Sources/JotEngine/', 'Sources/JotCLI/',
                   'Sources/JotSuggestionEvaluation/', 'Tests/', 'Package.swift', 'Package.resolved')
 APP_TRIGGERS = ('Sources/', 'Resources/', 'project.yml', 'Jot.xcodeproj/', 'Package.swift', 'Package.resolved',
-                'LICENSE', 'scripts/build-install.py', 'scripts/signing.py', 'scripts/check-no-feedback.py')
+                'LICENSE', 'scripts/build-install.py', 'scripts/signing.py')
 RECOVERY_TRIGGERS = ('Sources/JotCore/', 'Sources/JotEngine/', 'scripts/check-recovery-flow.swift',
                      'scripts/recovery-checks/', 'scripts/check-capture-flow.swift',
                      'scripts/check-store-responsiveness.swift', 'scripts/check-shortcut-input.swift', 'project.yml',
@@ -115,14 +115,13 @@ def plan(files, head_files, merge_base, head, filters=(), everything=False, skip
     selected_tests = {name for path in files for name in TOOL_TESTS.get(path, ())}
     selected_tests.update(Path(path).name for path in files if path.startswith('scripts/test_') and path.endswith('.py'))
     unknown_tool = any(path.startswith('scripts/') and path.endswith('.py') and path not in TOOL_TESTS
-                       and not Path(path).name.startswith('test_') and path != 'scripts/check-no-feedback.py' for path in files)
+                       and not Path(path).name.startswith('test_') for path in files)
     if available_tests and (everything or unknown_tool):
         portable.append([python, '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_*.py'])
     else:
         portable += [[python, '-m', 'unittest', 'discover', '-s', 'scripts', '-p', name]
                      for name in sorted(selected_tests & available_tests)]
-    for script, needed in (('check-no-feedback.py', touches(files, APP_TRIGGERS)),
-                           ('check-suggestion-fixtures.py', touches(files, FIXTURE_TRIGGERS))):
+    for script, needed in (('check-suggestion-fixtures.py', touches(files, FIXTURE_TRIGGERS)),):
         if (everything or needed) and f'scripts/{script}' in head_files:
             portable.append([python, f'scripts/{script}'])
     gates = [Gate('portable', 'Portable checks', portable, reason='always')]

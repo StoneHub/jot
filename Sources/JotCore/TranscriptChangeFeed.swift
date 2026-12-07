@@ -91,6 +91,23 @@ enum TranscriptChangeFeed {
         }
     }
 
+    static let maxRetainedDeletions = 10_000
+
+    /// Keep tombstones bounded so deleted sessions cannot grow the table indefinitely. Caller holds the lock.
+    static func pruneDeletions(_ db: SQLiteConnection, keeping limit: Int = maxRetainedDeletions) throws {
+        let cutoffStmt = try db.prepare("SELECT seq FROM transcript_deletions ORDER BY seq DESC LIMIT 1 OFFSET ?1")
+        defer { sqlite3_finalize(cutoffStmt) }
+        sqlite3_bind_int(cutoffStmt, 1, Int32(max(0, limit)))
+        let status = sqlite3_step(cutoffStmt)
+        if status == SQLITE_DONE { return }
+        guard status == SQLITE_ROW else { throw db.error() }
+        let cutoff = sqlite3_column_int64(cutoffStmt, 0)
+        let deleteStmt = try db.prepare("DELETE FROM transcript_deletions WHERE seq <= ?1")
+        defer { sqlite3_finalize(deleteStmt) }
+        sqlite3_bind_int64(deleteStmt, 1, cutoff)
+        try db.finish(deleteStmt)
+    }
+
     /// The newest change sequence ever assigned; 0 before the first row. Caller holds the lock.
     static func currentHead(_ db: SQLiteConnection) throws -> Int64 {
         let stmt = try db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'transcript_changes'")

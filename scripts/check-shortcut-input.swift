@@ -18,13 +18,19 @@ enum ShortcutInputChecks {
         let chord = ShortcutEventTap()
         let shortcut = DictationShortcut(keyCode: 49, modifiers: [.control, .option], keyLabel: "Space")
         chord.configure { $0.shortcut = shortcut }
+        precondition(chord.decideForTesting(.keyDown, keyCode: 49, modifiers: [], at: 0.5) ==
+            .init(consume: false, actions: []), "Idle typing never wakes main")
         precondition(chord.decideForTesting(.keyDown, keyCode: 49, modifiers: shortcut.modifiers, at: 1) ==
-            .init(consume: true, actions: [.typed, .start]))
+            .init(consume: true, actions: [.start]))
         precondition(chord.decideForTesting(.keyDown, keyCode: 49, modifiers: shortcut.modifiers,
             repeating: true, at: 1.1) == .init(consume: true, actions: []),
             "A held chord's auto-repeat must be consumed without counting as typing, which cancels the field lookup")
         precondition(chord.decideForTesting(.keyUp, keyCode: 49, modifiers: shortcut.modifiers, at: 1.5) ==
             .init(consume: true, actions: [.stop(1.5)]))
+        precondition(chord.decideForTesting(.keyDown, keyCode: 49, modifiers: shortcut.modifiers, at: 2.0) ==
+            .init(consume: true, actions: [.start]))
+        precondition(chord.decideForTesting(.keyDown, keyCode: 0, modifiers: [], at: 2.2) ==
+            .init(consume: false, actions: [.typed, .cancel]), "Unrelated typing during a hold cancels both target lookup and hold")
 
         let mic = ShortcutEventTap()
         let micCode = DictationShortcut.micKeyCode
@@ -64,7 +70,10 @@ enum ShortcutInputChecks {
         precondition(typoFix.decideForTesting(.keyUp, keyCode: 49, modifiers: [.control, .option], at: 2.2) ==
             .init(consume: true, actions: []))
         precondition(typoFix.decideForTesting(.keyDown, keyCode: 49, modifiers: [], at: 2.3) ==
-            .init(consume: false, actions: [.typed]), "A plain Space is typing")
+            .init(consume: false, actions: []), "Idle Space does not emit typing without an active fix or sequence")
+        typoFix.configure { $0.observeTyping = true }
+        precondition(typoFix.decideForTesting(.keyDown, keyCode: 49, modifiers: [], at: 2.4) ==
+            .init(consume: false, actions: [.typed]), "A plain Space emits typing while Fix typos is active")
 
         let disabled = ShortcutEventTap()
         disabled.configure { $0.dictationEnabled = false }

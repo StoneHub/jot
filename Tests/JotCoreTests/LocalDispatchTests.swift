@@ -54,10 +54,10 @@ final class LocalDispatchTests: XCTestCase {
         XCTAssertEqual(refused["error"] as? String, "sessionID is required")
     }
 
-    /// The wire names are the contract with the CLI, MCP clients and Vorssaint, so a rename fails here first.
+    /// The wire names are the contract with the CLI and MCP clients, so a rename fails here first.
     func testWireNamesAreStable() {
         XCTAssertEqual(LocalMethod.allCases.map(\.rawValue), [
-            "speech.controls", "speech.preview", "speech.status", "speech.diagnostics", "speech.start", "speech.pause", "speech.resume",
+            "speech.controls", "speech.status", "speech.diagnostics", "speech.start", "speech.pause", "speech.resume",
             "speech.meeting_start", "speech.meeting_end", "speech.transcribe_file", "activity.report", "usage.reset",
             "models.prepare", "models.unload", "models.check", "sessions.title", "sessions.notes", "settings.get", "settings.set", "settings.reset",
             "transcripts.clear", "transcripts.delete_session", "transcripts.search", "transcripts.recent", "transcripts.events",

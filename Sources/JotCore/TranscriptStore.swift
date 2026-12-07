@@ -52,7 +52,6 @@ public final class TranscriptStore: @unchecked Sendable {
         } else { version = 0 }
         let connection = try SQLiteConnection(url: databaseURL, key: key)
         db = connection
-        try db.execute("PRAGMA foreign_keys=ON")
         // Schema, migration and format commit together. Run one by one, a crash after the tables but before the format left a version-0 file that every later launch refused.
         try connection.transaction {
             try connection.execute(Self.schema)
@@ -61,6 +60,7 @@ public final class TranscriptStore: @unchecked Sendable {
                 // Rows saved at format 7 join the change feed once, in spoken order. The triggers keep it current from then on.
                 try connection.execute("INSERT INTO transcript_changes(transcript_id) SELECT t.id FROM transcripts t WHERE NOT EXISTS (SELECT 1 FROM transcript_changes c WHERE c.transcript_id = t.id) ORDER BY (t.started_at + t.start_seconds), t.id")
             }
+            try TranscriptChangeFeed.pruneDeletions(connection)
             try connection.execute("PRAGMA user_version=\(Self.format)")
         }
         let identity = try connection.prepare("SELECT generation FROM transcript_feed_identity WHERE singleton = 1")
@@ -415,7 +415,10 @@ public final class TranscriptStore: @unchecked Sendable {
     }
 
     private func deletion(_ body: () throws -> Void) throws {
-        try db.transaction(body)
+        try db.transaction {
+            try body()
+            try TranscriptChangeFeed.pruneDeletions(db)
+        }
         // Reclaim the WAL when no other reader holds it; deletion is already committed.
         try? db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     }

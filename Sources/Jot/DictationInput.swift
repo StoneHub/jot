@@ -79,6 +79,8 @@ final class DictationInput {
     var onTypoFixInterrupted: (() -> Void)?
     /// Fix typos holds the captured field while it runs: focus leaving it ends the fix rather than reporting a dictation error.
     var typoFixOwnsTarget = false
+    var typoFixNeedsTypingEvents = false { didSet { if oldValue != typoFixNeedsTypingEvents { refreshShortcutState() } } }
+    var suggestionOwnsTarget = false { didSet { if oldValue != suggestionOwnsTarget { refreshShortcutState() } } }
     /// The user typed, clicked or brought another app forward, so the field a double-Fn sequence was in may have changed.
     var onFieldActivity: (() -> Void)?
     var fnSuggestionsEnabled = false { didSet { eventTap.resetFnSuggestion(); refreshShortcutState() } }
@@ -140,7 +142,9 @@ final class DictationInput {
     var clipboardRestore: (() -> Void)?
     var pasteGeneration = 0
     private(set) var targetGeneration = 0
-    private(set) var targetAcquisition: Task<AccessibilityElement, Error>?
+    private(set) var targetAcquisition: Task<AccessibilityElement, Error>? {
+        didSet { if (oldValue != nil) != (targetAcquisition != nil) { refreshShortcutState() } }
+    }
     /// Last hint search, by field and exact reported value, so the card's 250 ms re-reads stay cheap.
     var drawnHint: (field: AXUIElement, value: String, hint: String?)?
 
@@ -304,6 +308,7 @@ final class DictationInput {
     /// The action is checked again on main before requesting or accepting a suggestion.
     func refreshShortcutState() {
         let allowed = !recording && suggestionAllowed()
+        let observeTyping = targetAcquisition != nil || suggestionOwnsTarget || typoFixNeedsTypingEvents
         eventTap.configure { config in
             config.shortcut = shortcut
             config.suggestionShortcut = suggestionShortcut
@@ -312,6 +317,7 @@ final class DictationInput {
             config.fnSuggestionsEnabled = fnSuggestionsEnabled
             config.suggestionAllowed = allowed
             config.recordingShortcut = isRecordingShortcut
+            config.observeTyping = observeTyping
         }
     }
 

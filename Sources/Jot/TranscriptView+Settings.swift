@@ -149,11 +149,6 @@ extension TranscriptView {
         ActivityView(service: service, library: library)
     }
 
-    /// Vorssaint's apps share this bundle prefix; JotControllerPresence matches the same one.
-    static var vorssaintRunning: Bool {
-        NSWorkspace.shared.runningApplications.contains { $0.bundleIdentifier?.hasPrefix("com.vorssaint.utils") == true }
-    }
-
     var general: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
@@ -166,16 +161,6 @@ extension TranscriptView {
                 speakerSettings
                 AppearanceSettings()
                 PrivacySettings(service: service)
-                // These choices only matter next to Vorssaint; once one is off, they stay visible so it can be turned back on.
-                if !showMenuBarIcon || !shareTranscriptPreview || Self.vorssaintRunning {
-                    SettingsGroup(title: "App", symbol: "menubar.rectangle") {
-                        SettingToggle(title: "Always show menu bar icon", info: "When off, Jot hides its icon while Vorssaint shows Jot in its Dynamic Island. The icon returns when that feature is turned off or Vorssaint quits.",
-                                      isOn: $showMenuBarIcon)
-                        RowDivider()
-                        SettingToggle(title: "Share transcript preview", info: "While Jot listens, Vorssaint's Dynamic Island shows the last line it heard, up to 180 characters with the speaker's name. Only Jot's Vorssaint helper can read it, and Vorssaint does not save it. Dictation is never shown.",
-                                      isOn: $shareTranscriptPreview)
-                    }
-                }
             }.frame(maxWidth: 680, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading)
         }
     }

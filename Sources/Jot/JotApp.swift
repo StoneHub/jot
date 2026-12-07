@@ -6,8 +6,6 @@ import JotCore
 @main
 struct JotApp: App {
     @NSApplicationDelegateAdaptor(JotDelegate.self) var delegate
-    @AppStorage(JotDefaultsKey.showMenuBarIcon) private var showMenuBarIcon = true
-    @StateObject private var controller = JotControllerPresence()
     @AppStorage(JotDefaultsKey.accentColor) private var accent = JotAccent.system.rawValue
     var body: some Scene {
         Window("Jot", id: "main") {
@@ -23,9 +21,7 @@ struct JotApp: App {
                 Button("Set Up Jot…") { delegate.openSetup() }
             }
         }
-        // Runtime fallback never rewrites the user's preference: the icon can
-        // disappear again when the controller returns.
-        MenuBarExtra(isInserted: Binding(get: { controller.showsIcon(alwaysShow: showMenuBarIcon) }, set: { _ in })) {
+        MenuBarExtra {
             MenuControls(service: delegate.service, delegate: delegate)
                 .environment(\.jotAccent, JotAccent(saved: accent).color)
         } label: {

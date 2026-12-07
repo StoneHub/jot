@@ -30,7 +30,7 @@ final class SuggestionCoordinator {
     private var monitorTask: Task<Void, Never>?
     private var sourceObserver: NSObjectProtocol?
     private var generation = 0
-    private var ownsTarget = false
+    private var ownsTarget = false { didSet { input.suggestionOwnsTarget = ownsTarget } }
     private var field: DictationInput.SuggestionField?
     private var rows: [Transcript] = []
     private var agentSnapshot: [SuggestionSource] = []

@@ -69,7 +69,7 @@ public enum UsageCounter: Sendable, Hashable, CaseIterable {
     /// Switches whose on/off state is worth learning. Each name is the feature, never the setting's value.
     public enum Feature: String, Sendable, CaseIterable {
         case cleanUpDictation, cleanUpTranscriptions, suggestions, suggestionScreenContext, suggestionWindowImage, typoFix,
-             transcriptPreview, updateCheck, keepMacAwake, customModelForCleanup, customModelForSuggestions, customModelForNotes
+             updateCheck, keepMacAwake, customModelForCleanup, customModelForSuggestions, customModelForNotes
 
         public var settingKey: String {
             switch self {
@@ -79,7 +79,6 @@ public enum UsageCounter: Sendable, Hashable, CaseIterable {
             case .suggestionScreenContext: return JotDefaultsKey.suggestionScreenContext
             case .suggestionWindowImage: return JotDefaultsKey.suggestionWindowImage
             case .typoFix: return JotDefaultsKey.typoFixEnabled
-            case .transcriptPreview: return JotDefaultsKey.shareTranscriptPreview
             case .updateCheck: return JotDefaultsKey.checkForUpdates
             case .keepMacAwake: return JotDefaultsKey.keepMacAwakeWhileListening
             case .customModelForCleanup: return JotSettings.customModelForCleanup
