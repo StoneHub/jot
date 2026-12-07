@@ -419,6 +419,22 @@ final class TranscriptChangesTests: XCTestCase {
         }
     }
 
+    func testPruneDeletionsRetainsOnlyNewestTombstones() throws {
+        let store = try TranscriptStore(directory: directory, key: .scratch)
+        for index in 1...5 { try store.append(row("r\(index)", session: "S", seconds: Double(index))) }
+        let beforeDelete = try store.changes(since: 0).cursor
+        for index in 1...5 { try store.deleteTranscripts(ids: ["r\(index)"]) }
+        XCTAssertEqual(try count("SELECT COUNT(*) FROM transcript_deletions"), 5)
+        let connection = try SQLiteConnection(url: directory.appendingPathComponent("transcripts.sqlite3"), key: .scratch)
+        defer { connection.close() }
+        try connection.locked {
+            try TranscriptChangeFeed.pruneDeletions(connection, keeping: 2)
+        }
+        XCTAssertEqual(try count("SELECT COUNT(*) FROM transcript_deletions"), 2)
+        let page = try store.changes(since: beforeDelete, limit: 10)
+        XCTAssertEqual(page.deleted.map(\.id), ["r4", "r5"])
+    }
+
     private func count(_ sql: String) throws -> Int {
         var db: OpaquePointer?; var stmt: OpaquePointer?
         defer { sqlite3_finalize(stmt); sqlite3_close(db) }

@@ -33,10 +33,9 @@ class PackagedInstallTests(unittest.TestCase):
         (self.app / 'Contents/MacOS').mkdir(parents=True)
         (self.app / 'Contents/Helpers').mkdir()
         (self.app / 'Contents/MacOS/Jot').write_bytes(b'synthetic packaged executable')
-        for helper in ('jot', 'jot-lab', 'jot-vorssaint'):
+        for helper in ('jot', 'jot-lab'):
             (self.app / 'Contents/Helpers' / helper).write_bytes(b'synthetic helper')
         (self.app / 'Contents/Resources').mkdir()
-        (self.app / 'Contents/Resources/VorssaintIntegration.json').write_text('{}')
         self.info = dict(CFBundleIdentifier='space.jot.app', CFBundleExecutable='Jot',
                          CFBundleShortVersionString='0.2.14', CFBundleVersion='21')
         self.write_info()
@@ -246,16 +245,6 @@ class PackagedInstallTests(unittest.TestCase):
             with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit), patch.object(self.installer, 'build_product') as build:
                 self.installer.main(args)
             build.assert_not_called()
-
-    def test_missing_vorssaint_helper_or_manifest_is_rejected(self):
-        for missing in ('Contents/Helpers/jot-vorssaint', 'Contents/Resources/VorssaintIntegration.json'):
-            with self.subTest(missing=missing):
-                contents = (self.app / missing).read_bytes()
-                (self.app / missing).unlink()
-                with self.assertRaises(SystemExit) as raised:
-                    self.installer.verify_product(self.app, 'Release', 'FIXTURETEAM')
-                self.assertIn(missing, str(raised.exception))
-                (self.app / missing).write_bytes(contents)
 
     def test_release_helper_without_hardened_runtime_is_rejected(self):
         self.signature = 'CodeDirectory v=20500 size=1 flags=0x0(none) hashes=1+1\nTeamIdentifier=FIXTURETEAM\n'

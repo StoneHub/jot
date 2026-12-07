@@ -24,7 +24,7 @@ final class SQLiteConnection: @unchecked Sendable {
             if let key { try execute(key.keyStatement) }
             if !readOnly {
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-                try execute("PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON")
+                try execute("PRAGMA journal_mode=WAL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON")
             }
         } catch {
             close()

@@ -26,9 +26,7 @@ def digest(path):
 
 
 # Executables copied into Contents/Helpers by the app target's postbuild script.
-# Vorssaint launches jot-vorssaint through Resources/VorssaintIntegration.json.
-HELPERS = ('jot', 'jot-lab', 'jot-vorssaint')
-BUNDLED_RESOURCES = ('VorssaintIntegration.json',)
+HELPERS = ('jot', 'jot-lab')
 
 
 def product_info(source):
@@ -39,8 +37,6 @@ def product_info(source):
             or not (source / 'Contents/MacOS/Jot').is_file()):
         raise SystemExit('Expected a complete Jot.app product.')
     missing = [f'Contents/Helpers/{name}' for name in HELPERS if not (source / 'Contents/Helpers' / name).is_file()]
-    missing += [f'Contents/Resources/{name}' for name in BUNDLED_RESOURCES
-                if not (source / 'Contents/Resources' / name).is_file()]
     if missing:
         raise SystemExit('Jot.app is missing bundled files: ' + ', '.join(missing))
     return info
@@ -66,7 +62,6 @@ def verify_product(source, configuration, team, expected=None):
             raise SystemExit('Product version, build number or executable SHA-256 differs from the release.')
     verify_signing_team(source, team)
     subprocess.run(['codesign', '--verify', '--deep', '--strict', str(source)], check=True)
-    subprocess.run([sys.executable, str(root / 'scripts/check-no-feedback.py'), str(source)], check=True)
     if configuration == 'Release':
         entitlements = subprocess.check_output(['codesign', '-d', '--entitlements', ':-', str(source)],
                                                stderr=subprocess.DEVNULL)

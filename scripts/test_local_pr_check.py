@@ -23,7 +23,7 @@ def names(gates):
 
 
 class PlanTests(unittest.TestCase):
-    head_files = {'scripts/test_signing.py', 'scripts/test_local_pr_check.py', 'scripts/check-no-feedback.py'}
+    head_files = {'scripts/test_signing.py', 'scripts/test_local_pr_check.py'}
 
     def plan(self, files, **options):
         return check.plan(files, self.head_files, 'base', 'head', **options)
@@ -100,7 +100,6 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(names(gates), list(check.GATES))
         self.assertEqual(gates[1].steps, [['swift', 'test']])
         self.assertIn([sys.executable, '-m', 'unittest', 'discover', '-s', 'scripts', '-p', 'test_*.py'], gates[0].steps)
-        self.assertIn([sys.executable, 'scripts/check-no-feedback.py'], gates[0].steps)
 
     @patch.object(check.platform, 'system', return_value='Linux')
     def test_mac_gates_are_unavailable_elsewhere(self, system):

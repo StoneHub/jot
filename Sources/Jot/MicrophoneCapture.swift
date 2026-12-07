@@ -97,7 +97,6 @@ final class MicrophoneCapture: MicrophoneSource, @unchecked Sendable {
     private func accept(_ samples: [Float]) {
         lock.lock(); defer { lock.unlock() }
         lastAudio = Date()
-        rms = samples.isEmpty ? 0 : sqrt(samples.reduce(0) { $0 + $1 * $1 } / Float(samples.count))
         pending.append(contentsOf: samples)
         if pending.count > Self.queueLimit { let excess = pending.count - Self.queueLimit; pending.removeFirst(excess); dropped += excess }
     }
@@ -108,6 +107,9 @@ final class MicrophoneCapture: MicrophoneSource, @unchecked Sendable {
 
     func drain() -> (samples: [Float], dropped: Int, lastAudio: Date, rms: Float) {
         lock.lock(); defer { lock.unlock() }
+        if !pending.isEmpty {
+            rms = sqrt(pending.reduce(0) { $0 + $1 * $1 } / Float(pending.count))
+        }
         let result = (pending, dropped, lastAudio, rms)
         pending = []; dropped = 0
         return result

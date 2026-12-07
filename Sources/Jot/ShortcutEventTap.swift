@@ -14,6 +14,8 @@ final class ShortcutEventTap: @unchecked Sendable {
         var fnSuggestionsEnabled = false
         var suggestionAllowed = false
         var recordingShortcut = false
+        /// True while main is waiting on a field lookup or Fix typos state that plain keyDown can interrupt.
+        var observeTyping = false
     }
 
     enum Action: Equatable {
@@ -41,8 +43,8 @@ final class ShortcutEventTap: @unchecked Sendable {
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var runLoop: CFRunLoop?
-    private var thread: Thread?
     private var ready: DispatchSemaphore?
+    private var stopped: DispatchSemaphore?
     private var onDecision: ((Decision) -> Void)?
     private var running = false
     private static let pasteEventMarker: Int64 = 0x50534F524348
@@ -89,18 +91,22 @@ final class ShortcutEventTap: @unchecked Sendable {
     /// The start handshake ensures the C callback never sees a partially installed source.
     func start(onDecision: @escaping (Decision) -> Void) -> Bool {
         let signal = DispatchSemaphore(value: 0)
+        let stoppedSignal = DispatchSemaphore(value: 0)
         let shouldStart = lock.withLock { () -> Bool in
             guard !running else { return false }
             running = true
             ready = signal
+            stopped = stoppedSignal
             self.onDecision = onDecision
             return true
         }
         guard shouldStart else { return isTapEnabled }
-        let worker = Thread { [weak self] in self?.run() }
+        let worker = Thread { [weak self] in
+            defer { stoppedSignal.signal() }
+            self?.run()
+        }
         worker.name = "Jot shortcut event tap"
         worker.qualityOfService = .userInteractive
-        lock.withLock { thread = worker }
         worker.start()
         guard signal.wait(timeout: .now() + 2) == .success else {
             stop()
@@ -112,10 +118,12 @@ final class ShortcutEventTap: @unchecked Sendable {
     }
 
     func stop() {
-        let loop = lock.withLock { () -> CFRunLoop? in
+        let (loop, stoppedSignal) = lock.withLock { () -> (CFRunLoop?, DispatchSemaphore?) in
             running = false
             onDecision = nil
-            return runLoop
+            let signal = stopped
+            stopped = nil
+            return (runLoop, signal)
         }
         if let loop {
             // A stop or wake-up that lands before the tap thread enters its run loop is dropped, but a queued block
@@ -125,9 +133,7 @@ final class ShortcutEventTap: @unchecked Sendable {
         }
         // The callback context holds an unretained reference, so wait for the thread
         // to remove its source before its owner can release this object.
-        while lock.withLock({ thread?.isExecuting ?? false }) {
-            Thread.sleep(forTimeInterval: 0.001)
-        }
+        stoppedSignal?.wait()
         lock.withLock {
             tracker.reset()
             suggestionFn.reset()
@@ -150,16 +156,18 @@ final class ShortcutEventTap: @unchecked Sendable {
             }, userInfo: Unmanaged.passUnretained(self).toOpaque())
         let newSource = newTap.flatMap { CFMachPortCreateRunLoopSource(kCFAllocatorDefault, $0, 0) }
         let loop = CFRunLoopGetCurrent()
-        lock.withLock {
+        let active = lock.withLock { () -> Bool in
+            ready?.signal()
+            ready = nil
+            guard running else { return false }
             tap = newTap
             source = newSource
             runLoop = loop
             if let newSource { CFRunLoopAddSource(loop, newSource, .commonModes) }
             if let newTap { CGEvent.tapEnable(tap: newTap, enable: true) }
-            ready?.signal()
-            ready = nil
+            return true
         }
-        if newTap != nil, newSource != nil {
+        if active, newTap != nil, newSource != nil {
             // Sleeps until a key event or stop(); the timeout is only a backstop, not a poll.
             while lock.withLock({ running }) {
                 CFRunLoopRunInMode(.defaultMode, 1, false)
@@ -171,7 +179,6 @@ final class ShortcutEventTap: @unchecked Sendable {
             tap = nil
             source = nil
             runLoop = nil
-            thread = nil
         }
     }
 
@@ -228,6 +235,7 @@ final class ShortcutEventTap: @unchecked Sendable {
         let typoFix = typoFixKey.handle(kind, keyCode: keyCode, modifiers: unmodifiedFn, repeating: repeating,
                                         shortcut: recording ? nil : config.typoFixShortcut)
         if typoFix.consume { return Decision(consume: true, actions: typoFix.request ? [.typoFixRequest] : []) }
+        let wasSuggestionActive = suggestionKeys.state != .idle
         let allowed = !recording && config.suggestionAllowed
         let suggestion = suggestionKeys.handle(kind, keyCode: keyCode, modifiers: unmodifiedFn,
             repeating: repeating, shortcut: config.suggestionShortcut, allowed: allowed, at: timestamp)
@@ -241,7 +249,8 @@ final class ShortcutEventTap: @unchecked Sendable {
         if suggestion.consume { return Decision(consume: true, actions: actions) }
         // Auto-repeat of a held chord shortcut's own key is not typing; it must not cancel the hold's field lookup.
         let shortcutRepeat = repeating && recording && config.shortcut.keyCode == keyCode
-        if kind == .keyDown && !suggestion.screenshot && !shortcutRepeat && !micKey { actions.append(.typed) }
+        let observingTyping = recording || wasSuggestionActive || suggestionKeys.state != .idle || config.observeTyping
+        if kind == .keyDown && !suggestion.screenshot && !shortcutRepeat && !micKey && observingTyping { actions.append(.typed) }
         if let request = config.suggestionShortcut, request.keyCode == keyCode,
            request.modifiers == unmodifiedFn, !allowed {
             if kind == .keyDown && !repeating { actions.append(.suggestionRefused) }

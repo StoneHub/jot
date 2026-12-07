@@ -60,7 +60,9 @@ struct ReviewSavedDictationButton: View {
 
     var body: some View {
         Button("Review saved dictation") {
+            NSApp.setActivationPolicy(.regular)
             openWindow(id: "main")
+            NSApp.activate(ignoringOtherApps: true)
             service.showingSavedDictation = true
         }
         .disabled(service.dictation.isActive || service.dictation.isPending)

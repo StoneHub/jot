@@ -43,9 +43,8 @@ struct TranscriptView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var copiedID: String?
     @State private var showHistory = true
+    @State private var confirmingClearDictations = false
     @AppStorage(JotDefaultsKey.historyTextView) private var historyTextView = true
-    @AppStorage(JotDefaultsKey.showMenuBarIcon) var showMenuBarIcon = true
-    @AppStorage(JotDefaultsKey.shareTranscriptPreview) var shareTranscriptPreview = true
     @State private var search = ""
     @State private var section = Section.live
     @State private var copyReset: Task<Void, Never>?
@@ -210,13 +209,21 @@ struct TranscriptView: View {
             .modifier(GlassButton())
             .help("Shows the transcript database. Quit Jot before moving its files to Trash.")
             Button("Clear", systemImage: "clear", role: .destructive) {
+                confirmingClearDictations = true
+            }.modifier(GlassButton()).help("Delete every saved dictation. Sessions are deleted from the Sessions tab.")
+            Button(showHistory ? "Hide" : "Show", systemImage: showHistory ? "eye.slash" : "eye") { showHistory.toggle() }
+                .modifier(GlassButton())
+        }
+        .confirmationDialog("Clear all dictations?", isPresented: $confirmingClearDictations, titleVisibility: .visible) {
+            Button("Clear All Dictations", role: .destructive) {
                 Task {
                     do { try await service.clearHistory(); search = ""; copiedID = nil }
                     catch { service.notice = error.localizedDescription }
                 }
-            }.modifier(GlassButton()).help("Delete every saved dictation. Sessions are deleted from the Sessions tab.")
-            Button(showHistory ? "Hide" : "Show", systemImage: showHistory ? "eye.slash" : "eye") { showHistory.toggle() }
-                .modifier(GlassButton())
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This deletes every saved dictation and any unrecovered dictation text. Sessions are not affected.")
         }
     }
     private func navigationRow(_ item: Section) -> some View {

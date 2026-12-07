@@ -8,7 +8,7 @@ Capture a report from the running app:
 jot diagnostics > build/jot-performance.json
 ```
 
-The command returns a JSON response with the report under `result`. The same report is available through the read-only `speech_diagnostics` MCP tool. A report is shared only when a caller reads or exports it; Jot makes no telemetry uploads.
+The command returns a JSON response with the report under `result`. The same report is available through the read-only `speech_diagnostics` MCP tool. A performance report is shared only when a caller reads or exports it; diagnostics are never uploaded. Anonymous daily usage counts are separate and switchable in General → Privacy (see [ANALYTICS.md](ANALYTICS.md)).
 
 The report contains the build configuration, startup/current/sample-peak physical footprint, resident memory, CPU percentage, buffered and queued audio duration, cumulative dropped audio, loaded-history counts, lifecycle state flags, typed lifecycle markers, and bounded per-job timing/outcome records. Times are relative to this process's launch. It excludes audio, transcript text, vocabulary, error messages, target-app names, session IDs, and filesystem paths.
 

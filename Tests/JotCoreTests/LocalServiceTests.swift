@@ -53,59 +53,19 @@ final class LocalServiceTests: XCTestCase {
         XCTAssertTrue((object["error"] as? String)?.contains("size limit") == true)
     }
 
-    func testHelperPeerReachesOnlyControlMethods() throws {
-        let socketURL = directory.appendingPathComponent("service.sock")
-        let seen = OSAllocatedUnfairLock(initialState: [String]())
-        let server = LocalServiceServer(socketURL: socketURL, isHelper: { path in
-            seen.withLock { $0.append(path) }; return true
-        }) { _ in Data(#"{"ok":true,"result":{}}"#.utf8) }
-        try server.start(); defer { server.stop() }
-        let client = LocalServiceClient(socketURL: socketURL)
-        for method in LocalServiceServer.helperMethods.sorted() {
-            let object = try JSONSerialization.jsonObject(with: client.request(method: method)) as? [String: Any]
-            XCTAssertEqual(object?["ok"] as? Bool, true, method)
-        }
-        for method in ["speech.status", "transcripts.search", "transcripts.recent", "activity.report", "speech.start"] {
-            let object = try JSONSerialization.jsonObject(with: client.request(method: method)) as? [String: Any]
-            XCTAssertEqual(object?["ok"] as? Bool, false, method)
-            XCTAssertTrue((object?["error"] as? String)?.contains("helper") == true, method)
-        }
-        let paths = seen.withLock { $0 }
-        XCTAssertFalse(paths.isEmpty)
-        XCTAssertTrue(paths.allSatisfy { FileManager.default.isExecutableFile(atPath: $0) }, "The predicate sees the peer's executable")
-    }
-
-    func testOtherPeersKeepEveryMethod() throws {
-        let socketURL = directory.appendingPathComponent("service.sock")
-        let server = LocalServiceServer(socketURL: socketURL, isHelper: { _ in false }) { _ in Data(#"{"ok":true,"result":{}}"#.utf8) }
-        try server.start(); defer { server.stop() }
-        let object = try JSONSerialization.jsonObject(with: LocalServiceClient(socketURL: socketURL).request(method: "speech.status")) as? [String: Any]
-        XCTAssertEqual(object?["ok"] as? Bool, true)
-        let preview = try JSONSerialization.jsonObject(with: LocalServiceClient(socketURL: socketURL).request(method: "speech.preview")) as? [String: Any]
-        XCTAssertEqual(preview?["ok"] as? Bool, false, "Only the Vorssaint helper reads the transcript preview")
-        XCTAssertTrue((preview?["error"] as? String)?.contains("helper") == true)
-    }
-
     func testObserverSeesEachCallersProcessPathAndMethod() throws {
         let socketURL = directory.appendingPathComponent("service.sock")
         let seen = OSAllocatedUnfairLock(initialState: [ClientCall]())
-        let server = LocalServiceServer(socketURL: socketURL, isHelper: { _ in false }, observer: { call in seen.withLock { $0.append(call) } }) { _ in Data(#"{"ok":true,"result":{}}"#.utf8) }
+        let server = LocalServiceServer(socketURL: socketURL, observer: { call in seen.withLock { $0.append(call) } }) { _ in Data(#"{"ok":true,"result":{}}"#.utf8) }
         try server.start(); defer { server.stop() }
         let client = LocalServiceClient(socketURL: socketURL)
         _ = try client.request(method: "speech.status")
         _ = try client.request(method: "transcripts.recent", params: ["limit": 5])
-        _ = try client.request(method: "speech.preview") // Refused for this peer, still seen.
+        _ = try client.request(method: "speech.controls")
         let calls = seen.withLock { $0 }
-        XCTAssertEqual(calls.map(\.method), ["speech.status", "transcripts.recent", "speech.preview"])
+        XCTAssertEqual(calls.map(\.method), ["speech.status", "transcripts.recent", "speech.controls"])
         XCTAssertEqual(Set(calls.map(\.pid)), [getpid()], "The caller is this test process")
         XCTAssertEqual(Set(calls.compactMap(\.executablePath)).count, 1)
         XCTAssertTrue(calls.allSatisfy { FileManager.default.isExecutableFile(atPath: $0.executablePath ?? "") })
-    }
-
-    func testBundledHelperMatchesOnlyThatAppsHelper() {
-        let match = LocalServiceServer.bundledHelper(in: URL(fileURLWithPath: "/Applications/Jot.app"))
-        XCTAssertTrue(match("/Applications/Jot.app/Contents/Helpers/jot-vorssaint"))
-        XCTAssertFalse(match("/Applications/Jot.app/Contents/Helpers/jot"))
-        XCTAssertFalse(match("/tmp/jot-vorssaint"))
     }
 }

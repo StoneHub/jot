@@ -22,7 +22,7 @@ final class TypoFixCoordinator {
     private let suggestionGesture: () -> String
     private let card = SuggestionCard()
     private let gate = ModelCallGate(deadline: .seconds(30))
-    private var task: Task<Void, Never>?
+    private var task: Task<Void, Never>? { didSet { updateTypingObservation() } }
     private var hideTask: Task<Void, Never>?
     private var monitorTask: Task<Void, Never>?
     private var generation = 0
@@ -68,8 +68,15 @@ final class TypoFixCoordinator {
         /// Written by Tab on a preview. If the spell checker still flags words there, the next double tap checks again.
         var afterFix = false
     }
-    private var phase: Phase?
-    private var step: Step?
+    private var phase: Phase? { didSet { updateTypingObservation() } }
+    private var step: Step? { didSet { updateTypingObservation() } }
+    private var lastNotifiedTyping = false
+    private func updateTypingObservation() {
+        let needed = task != nil || phase != nil || step != nil
+        guard needed != lastNotifiedTyping else { return }
+        lastNotifiedTyping = needed
+        input.typoFixNeedsTypingEvents = needed
+    }
     private var suggest: (() -> Void)?
     /// A check the model was asked for and whose outcome is not counted yet.
     private var previewCounted = false
