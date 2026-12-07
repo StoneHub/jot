@@ -21,10 +21,12 @@ final class SpeakerRecognizer: ObservableObject {
     private var passesBeingApplied = Set<String>()
     /// Sessions whose pass relabel failed partway, so some rows still carry live speaker ids. A successful Regroup rewrites them all.
     private var partlyRelabeled = Set<String>()
-    /// Reads a finished session file and deletes it. The check harness stands in for the real pass, which needs the speaker models.
-    var runPass: @Sendable (URL) async throws -> SpeakerPassResult
+    /// Reads a finished encrypted session file and deletes it. The check harness stands in for the real pass, which needs the speaker models.
+    var runPass: @Sendable (URL, AudioEncryptionKey) async throws -> SpeakerPassResult
     /// Where session audio kept for tuning goes; the check harness points it at a temporary folder.
     var tuningAudioDirectory = TuningAudio.directory
+    /// HKDF-derived key for `tuning-audio/*.jotaudio`, supplied once `TranscriptStore` opens.
+    var tuningAudioKey: AudioEncryptionKey?
     /// Queued pass and People work retain the owner until completion; nothing is read through it.
     private unowned let owner: AnyObject
     private let library: SessionLibrary
@@ -37,7 +39,7 @@ final class SpeakerRecognizer: ObservableObject {
     init(pass: SpeakerPass, owner: AnyObject, library: SessionLibrary, settings: JotSettings,
          recordEvent: @escaping (CaptureEventKind, String, Double?, String?) -> Void,
          setNotice: @escaping (String) -> Void) {
-        runPass = { try await pass.run(url: $0) }
+        runPass = { try await pass.run(url: $0, key: $1) }
         self.owner = owner
         self.library = library
         self.settings = settings
@@ -67,8 +69,10 @@ final class SpeakerRecognizer: ObservableObject {
         defer { passRunning = false }
         do {
             guard let audio = try await file.finish() else { return }
-            if settings.bool(JotSettings.keepTuningAudio), !(await library.waitForDeletion(id)) { await keepForTuning(audio.url, session: id) }
-            let raw = try await runPass(audio.url)
+            if settings.bool(JotSettings.keepTuningAudio), !(await library.waitForDeletion(id)) {
+                await keepForTuning(audio.url, sessionKey: audio.key, session: id)
+            }
+            let raw = try await runPass(audio.url, audio.key)
             await apply(raw, session: id, truncated: audio.truncated)
         } catch {
             reportFailure(error, session: id)
@@ -77,23 +81,41 @@ final class SpeakerRecognizer: ObservableObject {
 
     /// Copies the session's audio for tuning before the pass reads and deletes it, then prunes the kept files. The
     /// copy runs off the main actor. A failed copy is logged and the pass goes ahead with its file as it was.
-    private func keepForTuning(_ url: URL, session id: String) async {
+    private func keepForTuning(_ url: URL, sessionKey: AudioEncryptionKey, session id: String) async {
+        guard let tuningKey = tuningAudioKey else {
+            recordEvent(.processingError, "Could not keep session audio for tuning: missing encryption key.", nil, id)
+            return
+        }
         let directory = tuningAudioDirectory
         do {
-            _ = try await Task.detached(priority: .utility) { try TuningAudio.keep(url, sessionID: id, in: directory) }.value
+            _ = try await Task.detached(priority: .utility) {
+                try TuningAudio.keep(url, sessionKey: sessionKey, tuningKey: tuningKey, sessionID: id, in: directory)
+            }.value
         } catch {
             recordEvent(.processingError, "Could not keep session audio for tuning: \(error.localizedDescription)", nil, id)
             return
         }
-        // Deleted while it was copied: the delete may have run before the WAV existed.
+        // Deleted while it was copied: the delete may have run before the kept file existed.
         if await library.waitForDeletion(id) { await deleteTuningAudio(session: id); return }
         await pruneTuningAudio()
     }
 
     /// A deleted session's kept tuning audio goes with it, off the main actor.
     func deleteTuningAudio(session id: String) async {
-        let url = TuningAudio.url(sessionID: id, in: tuningAudioDirectory)
-        _ = await Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: url) }.value
+        let directory = tuningAudioDirectory
+        _ = await Task.detached(priority: .utility) { TuningAudio.delete(sessionID: id, in: directory) }.value
+    }
+
+    /// Encrypts pre-upgrade plaintext `.wav` files in `tuningAudioDirectory` in place.
+    func migrateTuningAudio() async {
+        guard let tuningKey = tuningAudioKey else { return }
+        let directory = tuningAudioDirectory
+        let report = await Task.detached(priority: .utility) {
+            TuningAudio.migratePlaintext(in: directory, key: tuningKey)
+        }.value
+        for id in report.failed {
+            recordEvent(.processingError, "Could not encrypt pre-existing tuning audio; the original WAV was left in place.", nil, id)
+        }
     }
 
     /// Deletes kept tuning audio past 30 days or 10 GB, off the main actor, and logs each deletion. Runs at launch and after each kept file.

@@ -8,13 +8,20 @@ final class SessionAudioWriterTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: directory) }
-    private var url: URL { directory.appendingPathComponent("synthetic.f32") }
-    private func writer(queue: DispatchQueue, bytes: Int = 16, packets: Int = 2, fileBytes: Int = 4096) -> SessionAudioWriter {
-        .init(url: url, byteLimit: fileBytes, pendingByteLimit: bytes, maximumPendingPackets: packets, queue: queue)
+    private var url: URL { directory.appendingPathComponent("synthetic.jotaudio") }
+    private func writer(queue: DispatchQueue, bytes: Int = 16, packets: Int = 2, fileBytes: Int = 4096, chunkPlaintextBytes: Int = EncryptedAudio.defaultChunkPlaintextBytes) -> SessionAudioWriter {
+        .init(url: url, byteLimit: fileBytes, pendingByteLimit: bytes, maximumPendingPackets: packets, chunkPlaintextBytes: chunkPlaintextBytes, queue: queue)
     }
-    private func floats() throws -> [Float] {
-        let bytes = try Data(contentsOf: url)
-        return bytes.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+    private func floats(key: AudioEncryptionKey) throws -> [Float] {
+        let reader = try EncryptedAudioReader(url: url, key: key, expectedEncoding: .float32)
+        defer { reader.close() }
+        var decoded: [Float] = []
+        decoded.reserveCapacity(reader.sampleCount)
+        for index in 0..<reader.chunkCount {
+            let chunk = try reader.readChunk(index)
+            chunk.withUnsafeBytes { decoded.append(contentsOf: $0.bindMemory(to: Float.self)) }
+        }
+        return decoded
     }
 
     func testNormalSamplesAndSilenceRemainOrderedAndFinishClosesAdmission() async throws {
@@ -23,11 +30,39 @@ final class SessionAudioWriterTests: XCTestCase {
         let finished = try await writer.finish()
         let outcome = try XCTUnwrap(finished)
         XCTAssertEqual(outcome.bytes, 20); XCTAssertFalse(outcome.truncated)
-        XCTAssertEqual(try floats(), [1, 2, 0, 0, 3])
+        XCTAssertTrue(EncryptedAudio.hasMagicHeader(url))
+        let plainBytes = [Float]([1, 2, 0, 0, 3]).withUnsafeBufferPointer { Data(buffer: $0) }
+        XCTAssertNil(try Data(contentsOf: url).range(of: plainBytes), "Raw float samples must not appear unencrypted on disk")
+        XCTAssertEqual(try floats(key: writer.key), [1, 2, 0, 0, 3])
         XCTAssertEqual(writer.bufferedBytes, 0); XCTAssertEqual(writer.pendingPacketCount, 0)
         writer.append([4]); writer.appendSilence(samples: 1)
-        XCTAssertEqual(try floats(), [1, 2, 0, 0, 3])
+        XCTAssertEqual(try floats(key: writer.key), [1, 2, 0, 0, 3])
         XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber, 0o600)
+    }
+
+    func testMultiChunkRoundTripAndOverflowCleanup() async throws {
+        let queue = DispatchQueue(label: "audio-test.multi-chunk")
+        let writer = writer(queue: queue, bytes: 256, packets: 8, fileBytes: 4096, chunkPlaintextBytes: 16)
+        writer.append([1, 2, 3]); writer.append([4, 5, 6]); writer.append([7, 8, 9, 10])
+        let finished = try await writer.finish()
+        let outcome = try XCTUnwrap(finished)
+        XCTAssertEqual(outcome.bytes, 40)
+        XCTAssertEqual(try floats(key: writer.key), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+        let reader = try EncryptedAudioReader(url: url, key: writer.key, expectedEncoding: .float32)
+        XCTAssertEqual(reader.chunkCount, 3)
+        reader.close()
+
+        let overflowURL = directory.appendingPathComponent("multi-overflow.jotaudio")
+        let overflowWriter = SessionAudioWriter(url: overflowURL, byteLimit: 4096, pendingByteLimit: 32, maximumPendingPackets: 2, chunkPlaintextBytes: 16, queue: queue)
+        overflowWriter.append([1, 2, 3, 4, 5, 6])
+        queue.sync {}
+        XCTAssertTrue(FileManager.default.fileExists(atPath: overflowURL.path))
+        queue.suspend()
+        overflowWriter.append([7, 8]); overflowWriter.append([9, 10]); overflowWriter.append([11])
+        queue.resume()
+        do { _ = try await overflowWriter.finish(); XCTFail("Overflow must discard partial encrypted chunks") }
+        catch { XCTAssertTrue(error is SessionAudioWriter.Failure) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: overflowURL.path))
     }
 
     func testBlockedWriterNeverRetainsPastTheByteBudgetAndFailsTheFile() async throws {
@@ -69,7 +104,7 @@ final class SessionAudioWriterTests: XCTestCase {
         let finished = try await writer.finish()
         let outcome = try XCTUnwrap(finished)
         XCTAssertEqual(outcome.bytes, 16); XCTAssertTrue(outcome.truncated)
-        XCTAssertEqual(try floats(), [1, 2, 0, 0])
+        XCTAssertEqual(try floats(key: writer.key), [1, 2, 0, 0])
     }
 
     func testDiscardWhileBlockedClosesAdmissionAndDrainsWithoutCreatingAFile() async throws {
@@ -87,7 +122,7 @@ final class SessionAudioWriterTests: XCTestCase {
 
     func testWriteFailureReleasesReservationsAndNeverReturnsAudio() async throws {
         try Data("not a directory".utf8).write(to: directory.appendingPathComponent("parent"))
-        let bad = SessionAudioWriter(url: directory.appendingPathComponent("parent/audio.f32"), byteLimit: 16)
+        let bad = SessionAudioWriter(url: directory.appendingPathComponent("parent/audio.jotaudio"), byteLimit: 16)
         bad.append([1, 2])
         do { _ = try await bad.finish(); XCTFail("Cannot return unwritten audio") } catch {}
         XCTAssertEqual(bad.bufferedBytes, 0); XCTAssertEqual(bad.pendingPacketCount, 0)
@@ -104,7 +139,7 @@ final class SessionAudioWriterTests: XCTestCase {
         queue.resume()
         let finished = try await finish.value
         let outcome = try XCTUnwrap(finished)
-        XCTAssertEqual(outcome.bytes, 8); XCTAssertEqual(try floats(), [1, 2])
+        XCTAssertEqual(outcome.bytes, 8); XCTAssertEqual(try floats(key: writer.key), [1, 2])
         XCTAssertEqual(writer.bufferedBytes, 0); XCTAssertEqual(writer.pendingPacketCount, 0)
         writer.discard()
         let discarded = try await writer.finish()
@@ -117,7 +152,7 @@ final class SessionAudioWriterTests: XCTestCase {
         let writer = writer(queue: queue)
         writer.append([1, 2])
         queue.sync {}
-        XCTAssertEqual(try floats(), [1, 2])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
         queue.suspend()
         writer.append([3, 4]); writer.append([5, 6]); writer.append([7])
         queue.resume()
@@ -137,7 +172,7 @@ final class SessionAudioWriterTests: XCTestCase {
         let finished = try await writer.finish()
         let outcome = try XCTUnwrap(finished)
         XCTAssertEqual(outcome.bytes, 16); XCTAssertTrue(outcome.truncated)
-        XCTAssertEqual(try floats(), [0, 1, 2, 3])
+        XCTAssertEqual(try floats(key: writer.key), [0, 1, 2, 3])
     }
 
     func testEmptyAndDiscardedWritersReturnNoFile() async throws {

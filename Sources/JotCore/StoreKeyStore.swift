@@ -54,7 +54,10 @@ public enum StoreKeyStore {
     /// An encrypted history with no saved key is left as it is; the error says where the key is.
     public static func keyForOpening(directory: URL) throws -> StoreKey {
         if let key = try load() { return key }
-        if try TranscriptStore.hasEncryptedDatabase(in: directory) { throw StoreError.invalid(missingKeyMessage) }
+        let tuningDirectory = directory.appendingPathComponent("tuning-audio", isDirectory: true)
+        if try TranscriptStore.hasEncryptedDatabase(in: directory) || TuningAudio.hasEncryptedFiles(in: tuningDirectory) {
+            throw StoreError.invalid(missingKeyMessage)
+        }
         return try create()
     }
 

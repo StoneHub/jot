@@ -361,8 +361,17 @@ final class SpeechService: ObservableObject {
             try await dictation.finalizeInterruptedAttempts()
             speakers.speakerStore = try await storeExecutor.perform { try SpeakerPassStore(sharing: opened) }
             speakers.peopleStore = try await storeExecutor.perform { try PeopleStore(sharing: opened) }; speakers.refreshPeople()
-            // The user's voice is kept independently from transcript schema changes.
-            speakers.userVoiceStore = UserVoiceStore(directory: JotPaths.directory); speakers.loadUserVoice()
+            speakers.tuningAudioKey = opened.tuningAudioKey
+            let voiceStore = try await storeExecutor.perform { try UserVoiceStore(sharing: opened) }
+            speakers.userVoiceStore = voiceStore
+            do {
+                if try await storeExecutor.perform({ try voiceStore.migrateLegacyFile(in: JotPaths.directory) }) == .invalid {
+                    recordEvent(.processingError, "Could not migrate \(UserVoiceStore.fileName); the existing file was left in place.")
+                }
+            } catch {
+                recordEvent(.processingError, "Could not migrate \(UserVoiceStore.fileName): \(error.localizedDescription)")
+            }
+            speakers.loadUserVoice()
             let service = LocalServiceServer(observer: { [weak self] call in
                 Task { @MainActor in self?.library.recordClientCall(call) }
             }) { [weak self] data in
@@ -377,6 +386,7 @@ final class SpeechService: ObservableObject {
                     : "Choose Review saved dictation to copy the saved text."
             }
             for stale in SessionAudioFile.discardStale(except: timeline.sessionID) { recordEvent(.audioDiscarded, "Session audio left by an earlier run was deleted.", session: stale) }
+            await speakers.migrateTuningAudio()
             // Whether or not keepTuningAudio is on now: turning it off deletes nothing, so kept files age out here.
             await speakers.pruneTuningAudio()
             if let data = UserDefaults.standard.data(forKey: JotDefaultsKey.modelUpdateChecks),
@@ -896,6 +906,7 @@ final class SpeechService: ObservableObject {
         lowPowerMode = { false }
         if let token = lifecycle.beginStart() { _ = lifecycle.finishStart(token, succeeded: true) }
         library.store = store
+        speakers.tuningAudioKey = store.tuningAudioKey
         ambientRequested = true; ambientEnabled = true
         timeline.beginSession(at: startedAt, withAudio: false)
     }

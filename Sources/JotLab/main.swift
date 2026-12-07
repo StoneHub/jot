@@ -52,7 +52,8 @@ func labMain() async -> Int32 {
 /// One recording through the lab: `variants.json` and `report.html` in `output`, one summary line per variant.
 @MainActor
 func runRecording(_ audio: URL, variants: [LabVariant], captions: [LabCaptions.Cue]?, output: URL, scratch: URL) async throws -> [LabVariantResult] {
-    let lab = TuningLab(audio: audio, variants: variants, captions: captions, scratch: scratch,
+    let readableAudio = try resolveAudio(audio, scratch: scratch)
+    let lab = TuningLab(audio: readableAudio, variants: variants, captions: captions, scratch: scratch,
         base: UserDefaults(suiteName: "space.jot.app"), log: { print($0); fflush(stdout) })
     let results = try await lab.run()
     try LabReport.json(results).write(to: output.appendingPathComponent("variants.json"))
@@ -120,6 +121,26 @@ func removeOnInterrupt(_ scratch: URL) -> [DispatchSourceSignal] {
         source.resume()
         return source
     }
+}
+
+/// Decrypts `.jotaudio` inputs via the running Jot.app into `scratch` so `jot lab` works transparently on encrypted tuning audio.
+func resolveAudio(_ audio: URL, scratch: URL) throws -> URL {
+    guard audio.pathExtension.lowercased() == EncryptedAudio.fileExtension else { return audio }
+    let tempWAV = scratch.appendingPathComponent("input-\(UUID().uuidString).wav")
+    let data: Data
+    do {
+        data = try LocalServiceClient().request(.tuningExport, params: ["source": audio.path, "path": tempWAV.path])
+    } catch {
+        throw LabError.invalid("Could not decrypt \(audio.lastPathComponent): \(error.localizedDescription)")
+    }
+    guard let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        throw LabError.invalid("Invalid service response while decrypting \(audio.lastPathComponent).")
+    }
+    if response["ok"] as? Bool != true {
+        let message = response["error"] as? String ?? "Unknown error"
+        throw LabError.invalid("Could not decrypt \(audio.lastPathComponent): \(message)")
+    }
+    return tempWAV
 }
 
 func url(_ path: String) -> URL { URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL }
