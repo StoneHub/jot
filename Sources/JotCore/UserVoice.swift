@@ -1,8 +1,8 @@
 import Foundation
 
 /// The user's own voice: the running average of the speaker-pass embeddings of the voice heard during dictation holds,
-/// kept in a small file of its own next to the database, so a format rebuild does not lose it. Embeddings only; no
-/// audio. Trusted, and used, only once enough held speech has gone into it.
+/// kept in the encrypted database alongside remembered people (`user_voice`). Embeddings only; no audio. Trusted, and
+/// used, only once enough held speech has gone into it.
 public struct UserVoice: Codable, Equatable, Sendable {
     /// The speaker label the pass writes for the user's voice, and the name People shows. Not a person: never remembered as one.
     public static let label = "You"

@@ -303,6 +303,38 @@ extension SpeechService {
             defer { library.reloadLive() }
             try await speakers.labelSpeaker(session: session, speaker: speaker, name: name, voice: await speakers.passEmbedding(session: session, speaker: speaker))
             result = ["updated": true]
+        case .tuningExport:
+            guard let tuningKey = library.store?.tuningAudioKey else { throw JotError.message("Saved history is unavailable") }
+            guard let rawPath = params["path"] as? String, !rawPath.isEmpty else { throw JotError.message("path is required") }
+            let destination = URL(fileURLWithPath: (rawPath as NSString).expandingTildeInPath).standardizedFileURL
+            guard destination.path.hasPrefix("/") else { throw JotError.message("path must be absolute") }
+            let sourceParam = params["source"] as? String
+            let sessionID = params["sessionID"] as? String
+            let sourceURL: URL
+            switch (sourceParam, sessionID) {
+            case (.some(let path), nil) where !path.isEmpty:
+                let expanded = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
+                guard expanded.pathExtension.lowercased() == EncryptedAudio.fileExtension else {
+                    throw JotError.message("Source file must have the .\(EncryptedAudio.fileExtension) extension")
+                }
+                sourceURL = expanded
+            case (nil, .some(let id)) where !id.isEmpty:
+                guard !id.contains("/"), !id.contains(".."), !id.contains("\0") else {
+                    throw JotError.message("Invalid sessionID")
+                }
+                let directory = speakers.tuningAudioDirectory.standardizedFileURL
+                let candidate = TuningAudio.url(sessionID: id, in: directory).standardizedFileURL
+                guard candidate.deletingLastPathComponent() == directory else {
+                    throw JotError.message("Invalid sessionID")
+                }
+                sourceURL = candidate
+            default:
+                throw JotError.message("Provide either sessionID or source")
+            }
+            let exported = try await Task.detached(priority: .userInitiated) {
+                try TuningAudio.exportWAV(from: sourceURL, key: tuningKey, to: destination)
+            }.value
+            result = ["path": exported.path, "bytes": exported.bytes, "durationSeconds": exported.durationSeconds]
         }
         return result
     }

@@ -15,7 +15,7 @@ struct HistoryKeySettings: View {
     private var historyOpen: Bool { service.library.store != nil }
 
     var body: some View {
-        SettingRow(title: "History key", info: "Saved history is encrypted. Its key stays in this Mac's login keychain, so a backup or a copy of Jot's folder is unreadable without it, and Jot and your agents never need it typed. To open this history on another Mac, show the key, keep it somewhere safe, and enter it there before the first launch with the copied folder.") {
+        SettingRow(title: "History key", info: "Saved history, your learned voice, and any session audio kept for tuning are encrypted. Its key stays in this Mac's login keychain, so a backup or a copy of Jot's folder is unreadable without it, and Jot and your agents never need it typed. To open this data on another Mac, show the key, keep it somewhere safe, and enter it there before the first launch with the copied folder.") {
             HStack(spacing: 8) {
                 if shownKey != nil {
                     Button(copied ? "Copied" : "Copy key") { copy() }.modifier(GlassButton())

@@ -121,14 +121,11 @@ struct TuningLab {
             readable: try store.readableTexts(sessionID: session), seconds: seconds, cleanupOutcomes: service.cleanup.cleanupOutcomeCounts)
     }
 
-    /// The offline pass over the whole recording, from a copy the pass deletes when it is done.
+    /// The offline pass over the whole recording, straight from memory without writing a temporary file.
     private func speakerPass(_ samples: [Float]) async throws -> SpeakerPassResult {
-        let file = scratch.appendingPathComponent("pass-\(UUID().uuidString).f32")
-        defer { try? FileManager.default.removeItem(at: file) }
-        try samples.withUnsafeBufferPointer { try Data(buffer: $0).write(to: file) }
         let pass = SpeakerPass()
         do {
-            let result = try await pass.run(url: file)
+            let result = try await pass.run(samples: samples)
             await pass.unload()
             return SpeakerPassRelabel.renumbered(result)
         } catch {

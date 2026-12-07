@@ -23,14 +23,22 @@ public actor SpeakerPass {
 
     public func unload() { manager = nil }
 
-    /// Reads a session file straight from disk and deletes it whatever happens. A silent session is a result with no speakers, not an error.
-    public func run(url: URL) async throws -> SpeakerPassResult {
+    /// Reads an encrypted session file from disk and deletes it whatever happens. A silent session is a result with no speakers, not an error.
+    public func run(url: URL, key: AudioEncryptionKey) async throws -> SpeakerPassResult {
         defer { try? FileManager.default.removeItem(at: url) }
+        return try await run(source: try EncryptedFloat32Source(url: url, key: key))
+    }
+
+    /// Runs the pass directly over samples already held in memory without writing a temporary file.
+    public func run(samples: [Float]) async throws -> SpeakerPassResult {
+        try await run(source: ArrayFloat32Source(samples: samples))
+    }
+
+    private func run(source: any AudioSampleSource) async throws -> SpeakerPassResult {
         // Nothing keeps the models loaded between passes: each pass loads them and lets go of them when done.
         let loadedForThisPass = manager == nil
         let manager = try await loadedManager()
         defer { if loadedForThisPass, self.manager === manager { self.manager = nil } }
-        let source = try MappedFloat32Source(url: url)
         let durationSeconds = AudioClock.seconds(samples: source.sampleCount)
         let began = Date()
         do {

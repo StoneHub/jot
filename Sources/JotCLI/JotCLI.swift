@@ -61,6 +61,8 @@ struct JotCLI {
     jot export <session-id> [--json]    Whole session as Markdown, or folded rows as JSON
     jot export <session-id> --file > <file.json>
                                        Versioned session file for Jot for Android and other tools
+    jot tuning export <session-id|file.jotaudio> <out.wav>
+                                       Decrypt kept tuning audio to a WAV file (refuses overwrite or git paths)
     jot label <session-id> <speaker-id> <name>
     jot context add --role user|assistant --source <app> [--conversation ID] <text | ->
                                        Hold one agent message; - reads stdin. Selection requires a visible matching conversation
@@ -189,6 +191,18 @@ struct JotCLI {
             var params: [String: Any] = ["sessionID": args[1]]
             if args.count == 3 { params["format"] = args[2] == "--json" ? "json" : "session" }
             return (.transcriptsExport, params)
+        case "tuning":
+            guard args.count == 4, args[1] == "export" else {
+                throw CLIError.usage("Use: jot tuning export <session-id|file.jotaudio> <out.wav>")
+            }
+            let target = args[2]
+            var params: [String: Any] = ["path": absolutePath(args[3])]
+            if target.contains("/") || target.lowercased().hasSuffix(".\(EncryptedAudio.fileExtension)") {
+                params["source"] = absolutePath(target)
+            } else {
+                params["sessionID"] = target
+            }
+            return (.tuningExport, params)
         case "settings":
             if args.count == 1 { return (.settingsGet, [:]) }
             if args.count == 4, args[1] == "set" { return (.settingsSet, ["key": args[2], "value": args[3]]) }
@@ -239,6 +253,11 @@ struct JotCLI {
             return (.speakersLabel, ["sessionID": args[1], "speakerID": args[2], "name": args.dropFirst(3).joined(separator: " ")])
         default: throw CLIError.usage("Unknown command '\(first)'. Run jot --help.")
         }
+    }
+
+    private static func absolutePath(_ raw: String) -> String {
+        URL(fileURLWithPath: (raw as NSString).expandingTildeInPath,
+            relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)).standardizedFileURL.path
     }
 
     private static func pagination(_ args: [String]) throws -> (params: [String: Any], words: [String]) {

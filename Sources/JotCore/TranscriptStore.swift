@@ -12,6 +12,7 @@ public final class TranscriptStore: @unchecked Sendable {
     let databaseURL: URL
     let key: StoreKey
     public let generation: String
+    public var tuningAudioKey: AudioEncryptionKey { .derived(from: key, purpose: "jot.tuning-audio.v1") }
 
     static func unsupported(_ version: Int64) -> StoreError {
         .invalid("Saved history is in unsupported format \(version). This version of Jot reads formats 7 through \(Self.format). Your history has been preserved; open it with a compatible version of Jot.")
@@ -81,7 +82,7 @@ public final class TranscriptStore: @unchecked Sendable {
         [databaseURL.path + "-wal", databaseURL.path + "-shm", databaseURL.path]
     }
 
-    /// Every table and index. Opening an existing database changes nothing, since each statement is IF NOT EXISTS; a table added here (such as usage_counters) needs no format change, because older builds of the same format ignore it. SpeakerPassStore and PeopleStore use their tables over connections of their own.
+    /// Every table and index. Opening an existing database changes nothing, since each statement is IF NOT EXISTS; a table added here (such as usage_counters or user_voice) needs no format change, because older builds of the same format ignore it. SpeakerPassStore, PeopleStore and UserVoiceStore use their tables over connections of their own.
     /// A session speaker's embedding is 256 Float32 little-endian, the size WeSpeaker produces, and its duration is that speaker's total speech in the session. A person's embedding is the same kind of vector at unit length, and sample_count is how many were averaged into it.
     static let schema = """
         CREATE TABLE IF NOT EXISTS transcripts (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, started_at REAL NOT NULL, start_seconds REAL NOT NULL, end_seconds REAL NOT NULL, text TEXT NOT NULL, speaker_id TEXT, mode TEXT NOT NULL CHECK(mode IN ('ambient','dictation')));
@@ -100,6 +101,7 @@ public final class TranscriptStore: @unchecked Sendable {
         CREATE TABLE IF NOT EXISTS dictation_attempts (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, started_at REAL NOT NULL, ended_at REAL, text TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('capturing','recognizing','ready','deliveryFailed','deliveryUnverified','delivered','discarded')), has_gap INTEGER NOT NULL DEFAULT 0, updated_at REAL NOT NULL);
         CREATE INDEX IF NOT EXISTS dictation_attempt_state_time ON dictation_attempts(state, updated_at DESC);
         CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, name TEXT NOT NULL, embedding BLOB NOT NULL, sample_count INTEGER NOT NULL CHECK(sample_count >= 1), created_at REAL NOT NULL, updated_at REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS user_voice (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), embedding BLOB NOT NULL, sample_count INTEGER NOT NULL CHECK(sample_count >= 1), held_seconds REAL NOT NULL CHECK(held_seconds >= 0), updated_at REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS usage_counters (day TEXT NOT NULL CHECK(length(day) = 10), name TEXT NOT NULL CHECK(length(name) <= 64), count INTEGER NOT NULL CHECK(count >= 0), PRIMARY KEY(day, name));
         """ + ClientCallRows.schema
 

@@ -16,10 +16,12 @@ public final class SessionAudioWriter: @unchecked Sendable {
     /// Eight seconds of mono 16 kHz Float32, including the currently writing packet.
     public static let defaultPendingByteLimit = 512_000
     public static let defaultPendingPacketLimit = 40
+    public let key: AudioEncryptionKey
     private let url: URL
     private let byteLimit: Int
     private let pendingByteLimit: Int
     private let maximumPendingPackets: Int
+    private let chunkPlaintextBytes: Int
     private let queue: DispatchQueue
     private let lock = NSLock()
     // Only accessed while holding lock; the queue also uses the lock for admission state.
@@ -32,25 +34,35 @@ public final class SessionAudioWriter: @unchecked Sendable {
     private var failure: Error?
     // Only accessed by queue.
     private var handle: FileHandle?
+    private var encryptedWriter: EncryptedAudioWriter?
     private var writtenBytes = 0
 
     public var bufferedBytes: Int { lock.withLock { pendingBytes } }
     public var pendingPacketCount: Int { lock.withLock { pendingPackets } }
 
     public convenience init(url: URL, byteLimit: Int,
+                            key: AudioEncryptionKey = .random(),
                             pendingByteLimit: Int = defaultPendingByteLimit,
                             maximumPendingPackets: Int = defaultPendingPacketLimit) {
-        self.init(url: url, byteLimit: byteLimit, pendingByteLimit: pendingByteLimit,
+        self.init(url: url, byteLimit: byteLimit, key: key,
+                  pendingByteLimit: pendingByteLimit,
                   maximumPendingPackets: maximumPendingPackets,
+                  chunkPlaintextBytes: EncryptedAudio.defaultChunkPlaintextBytes,
                   queue: DispatchQueue(label: "space.jot.session-audio", qos: .utility))
     }
 
     /// An injectable concrete queue lets checks hold the writer without changing capture.
-    init(url: URL, byteLimit: Int, pendingByteLimit: Int, maximumPendingPackets: Int, queue: DispatchQueue) {
+    init(url: URL, byteLimit: Int, key: AudioEncryptionKey = .random(),
+         pendingByteLimit: Int, maximumPendingPackets: Int,
+         chunkPlaintextBytes: Int = EncryptedAudio.defaultChunkPlaintextBytes,
+         queue: DispatchQueue) {
         precondition(byteLimit >= 0 && byteLimit % MemoryLayout<Float>.size == 0)
         precondition(pendingByteLimit > 0 && maximumPendingPackets > 0)
-        self.url = url; self.byteLimit = byteLimit; self.pendingByteLimit = pendingByteLimit
-        self.maximumPendingPackets = maximumPendingPackets; self.queue = queue
+        self.url = url; self.byteLimit = byteLimit; self.key = key
+        self.pendingByteLimit = pendingByteLimit
+        self.maximumPendingPackets = maximumPendingPackets
+        self.chunkPlaintextBytes = chunkPlaintextBytes
+        self.queue = queue
     }
 
     public func append(_ samples: [Float]) {
@@ -97,10 +109,17 @@ public final class SessionAudioWriter: @unchecked Sendable {
                 guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
                     throw StoreError.database("Could not create the session audio file.")
                 }
-                handle = try FileHandle(forWritingTo: url)
+                let opened = try FileHandle(forWritingTo: url)
+                handle = opened
+                encryptedWriter = try EncryptedAudioWriter(
+                    handle: opened,
+                    key: key,
+                    encoding: .float32,
+                    chunkPlaintextBytes: chunkPlaintextBytes
+                )
             }
             let packet = data()
-            try handle?.write(contentsOf: packet)
+            try encryptedWriter?.append(packet)
             writtenBytes += packet.count
         } catch {
             lock.withLock { if failure == nil { failure = error }; closed = true }
@@ -114,11 +133,19 @@ public final class SessionAudioWriter: @unchecked Sendable {
             lock.lock(); defer { lock.unlock() }
             closed = true
             queue.async {
-                try? self.handle?.close(); self.handle = nil
                 let state = self.lock.withLock { (self.failure, self.discarded, self.truncated) }
                 if let failure = state.0 { self.remove(); continuation.resume(throwing: failure); return }
                 guard !state.1, self.writtenBytes > 0 else { self.remove(); continuation.resume(returning: nil); return }
-                continuation.resume(returning: Outcome(bytes: self.writtenBytes, truncated: state.2))
+                do {
+                    try self.encryptedWriter?.finish()
+                    try self.handle?.close()
+                    self.encryptedWriter = nil
+                    self.handle = nil
+                    continuation.resume(returning: Outcome(bytes: self.writtenBytes, truncated: state.2))
+                } catch {
+                    self.remove()
+                    continuation.resume(throwing: error)
+                }
             }
         }
     }
@@ -132,6 +159,7 @@ public final class SessionAudioWriter: @unchecked Sendable {
     }
 
     private func remove() {
+        encryptedWriter = nil
         try? handle?.close(); handle = nil
         try? FileManager.default.removeItem(at: url)
     }
