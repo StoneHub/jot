@@ -54,7 +54,8 @@ class PlanTests(unittest.TestCase):
                          [['git', 'diff', '--check', 'base', 'head']])
 
     def test_presentation_uses_app_build_without_audio_or_package_tests(self):
-        for path in ('Sources/Jot/ActivityView.swift', 'Sources/Jot/TranscriptView+Settings.swift'):
+        for path in ('Sources/Jot/ActivityView.swift', 'Sources/Jot/TranscriptView+Settings.swift',
+                     'Sources/JotService/JotTheme.swift', 'Sources/JotService/SuggestionCard.swift'):
             with self.subTest(path=path):
                 self.assertEqual(names(self.plan([path])), ['portable', 'app-build'])
                 self.assertEqual(check.manual_checks([path]), {'app-behavior'})

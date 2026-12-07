@@ -43,7 +43,9 @@ ACCURACY_TRIGGERS = ('Sources/JotEngine/', 'Sources/JotLab/', 'Sources/JotServic
 PRESENTATION_FILES = {f'Sources/Jot/{name}.swift' for name in (
     'ActivityLiveImpact', 'ActivityView', 'GlassStyles', 'InfoButton', 'LiveTranscriptText', 'LiveView', 'ModelsUpdatesView',
     'PeopleView', 'SessionsView', 'SetupView', 'ShortcutSettings', 'TranscriptView',
-    'TranscriptView+Settings', 'VocabularyView')}
+    'TranscriptView+Settings', 'VocabularyView')} | {
+        'Sources/JotService/JotTheme.swift', 'Sources/JotService/SuggestionCard.swift',
+    }
 TOOL_TESTS = {
     'scripts/local-pr-check.py': ('test_local_pr_check.py',),
     'scripts/signing.py': ('test_signing.py', 'test_packaged_install.py', 'test_release_install.py'),
@@ -98,8 +100,7 @@ def touches(files, triggers):
 
 
 def needs_recovery(files):
-    return touches(files, RECOVERY_TRIGGERS) or any(
-        path.startswith('Sources/Jot/') and path not in PRESENTATION_FILES for path in files)
+    return touches((path for path in files if path not in PRESENTATION_FILES), RECOVERY_TRIGGERS + ('Sources/Jot/',))
 
 
 def plan(files, head_files, merge_base, head, filters=(), everything=False, skip=(), lab_set=None):
