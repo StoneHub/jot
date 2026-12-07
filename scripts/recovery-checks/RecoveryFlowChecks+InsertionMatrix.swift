@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Foundation
 import JotCore
+@testable import JotService
 
 /// `JotRecoveryChecks --insertion-matrix --out <file.json> [--electron <bundle id> [--electron-new <key>]] [--skip <row>]...
 /// [--phrase <text>]`

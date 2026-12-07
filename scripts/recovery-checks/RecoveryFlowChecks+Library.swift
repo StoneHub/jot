@@ -1,6 +1,7 @@
 import Foundation
 import JotCore
 import JotEngine
+@testable import JotService
 
 extension RecoveryFlowChecks {
     /// Live reads its session once and then only adds rows and cleaned text, so every other edit must make it read the session again: a speaker name from the sheet or the socket, a new paragraph pause, and a delete.

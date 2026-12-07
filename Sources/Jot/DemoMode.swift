@@ -3,6 +3,7 @@ import AVFoundation
 import Foundation
 import JotCore
 import JotEngine
+import JotService
 
 /// The demo copy of Jot hears a recording instead of the microphone, so its windows can be recorded with nothing private
 /// on screen (docs/DEMO.md). Everything after the microphone is the ordinary app.

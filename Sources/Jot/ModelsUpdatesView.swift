@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import JotCore
+import JotService
 
 /// Observed update wiring stays separate from the pure card used in owned window checks.
 private struct AppUpdateRow: View {

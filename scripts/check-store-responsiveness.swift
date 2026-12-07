@@ -1,6 +1,7 @@
 import Foundation
 import JotCore
 import JotEngine
+@testable import JotService
 
 extension RecoveryFlowChecks {
     private static func isSignaled(_ semaphore: DispatchSemaphore) -> Bool {

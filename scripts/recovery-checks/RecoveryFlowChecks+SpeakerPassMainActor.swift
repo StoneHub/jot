@@ -1,6 +1,7 @@
 import Foundation
 import JotCore
 import JotEngine
+@testable import JotService
 
 extension RecoveryFlowChecks {
     /// A speaker pass and a Regroup over a long session run while listening continues. The longest main-actor gap stays within 50 ms of the same run's gap with no relabel, and a microphone that holds one second never overflows into an audio gap.

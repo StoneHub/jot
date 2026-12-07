@@ -1,6 +1,7 @@
 import Foundation
 import JotCore
 import JotEngine
+@testable import JotService
 
 /// `JotRecoveryChecks --quiet-cpu <speech files…>` measures the real speech pipeline through the listening path the microphone uses: 0.2-second drains with the capture RMS gate, bounded chunks, recognition, speaker attribution and the store, with cleanup off. For quiet workloads and for a conversation built from the given speech files it prints process CPU seconds per audio minute (the kernel's count, which `ps` and `jot status` agree with), recognition time of the jobs that produced text, and the saved rows and words with their speaker probabilities, so a change can be compared with its baseline on the same Mac. `JOT_QUIET_CPU_REALTIME=1` paces the drains on the wall clock; `JOT_QUIET_CPU_SECONDS`, `JOT_QUIET_CPU_GAP` and `JOT_QUIET_CPU_REPEATS` size the quiet workloads, the conversation's long quiet pause and the repeats. Pass only synthetic fixtures such as `say` output; never private recordings.
 extension RecoveryFlowChecks {

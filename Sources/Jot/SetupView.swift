@@ -3,6 +3,7 @@ import AppKit
 import AVFoundation
 import Combine
 import JotCore
+import JotService
 
 /// How a row's state reads at a glance and to VoiceOver.
 private enum SetupRowState {

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import JotCore
+import JotService
 
 /// An explicit snapshot of an undelivered hold. Copying never claims that another app received it.
 struct SavedDictationReview: View {

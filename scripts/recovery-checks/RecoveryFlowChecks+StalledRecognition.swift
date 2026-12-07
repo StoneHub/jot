@@ -1,6 +1,7 @@
 import Foundation
 import JotCore
 import JotEngine
+@testable import JotService
 
 /// Holds every recognition until the check lets go, like a recognizer that never answers.
 @MainActor private final class StallGate { var held = true }

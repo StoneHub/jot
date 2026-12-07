@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import Foundation
 import JotCore
+import JotService
 
 /// Where first-run setup stands, and the request to show it. Models, permissions and settings stay in SpeechService; this keeps only the progress, in SetupProgress.
 @MainActor

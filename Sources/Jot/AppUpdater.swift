@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import JotCore
+import JotService
 
 /// Checks GitHub Releases on demand or once a day, and swaps /Applications/Jot.app for a verified download signed by the same team.
 /// A check only reads the release list; downloading waits for Update Jot.

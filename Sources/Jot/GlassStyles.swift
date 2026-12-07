@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import JotService
 
 /// Liquid Glass on macOS 26, a material on earlier systems. `accent` washes the glass with the accent at a `JotTheme.Tint` strength.
 struct GlassSurface: ViewModifier {

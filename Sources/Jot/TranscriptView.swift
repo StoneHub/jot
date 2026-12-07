@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import JotCore
+import JotService
 
 /// The latest service notice at the bottom right of the content pane; it fades after six seconds unless a new one replaces it.
 private struct NoticeToast: View {

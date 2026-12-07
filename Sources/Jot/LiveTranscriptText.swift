@@ -1,5 +1,6 @@
 import AppKit
 import JotCore
+import JotService
 import QuartzCore
 import SwiftUI
 

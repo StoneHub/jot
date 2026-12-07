@@ -2,6 +2,7 @@ import SwiftUI
 import Charts
 import AppKit
 import JotCore
+import JotService
 
 /// Current values observe only the existing readout, while trends own their slower refresh.
 struct ActivityLiveImpact: View {

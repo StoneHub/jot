@@ -1,5 +1,6 @@
 import SwiftUI
 import JotCore
+import JotService
 
 struct VocabularyView: View {
     @ObservedObject var service: SpeechService

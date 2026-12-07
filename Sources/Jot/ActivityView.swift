@@ -2,6 +2,7 @@ import SwiftUI
 import Charts
 import AppKit
 import JotCore
+import JotService
 
 /// Aggregate reads have their own observation boundary and run only while Activity is visible.
 /// Resource sampling never triggers a history query.

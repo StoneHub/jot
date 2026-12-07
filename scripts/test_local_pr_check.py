@@ -46,22 +46,23 @@ class PlanTests(unittest.TestCase):
         self.assertIn('-m unittest discover -s scripts -p test_*.py', commands)
 
     def test_optional_checks_follow_the_checked_out_tree(self):
-        self.head_files = {'scripts/check-suggestion-fixtures.py'}
-        commands = [' '.join(step[1:]) for step in self.plan(['docs/evaluation/contextual-suggestions/scenarios.json'])[0].steps]
-        self.assertEqual(commands, ['diff --check base head', 'scripts/check-suggestion-fixtures.py'])
+        self.head_files = {'scripts/test_local_pr_check.py'}
+        commands = [' '.join(step[1:]) for step in self.plan(['scripts/local-pr-check.py'])[0].steps]
+        self.assertEqual(commands, ['diff --check base head', '-m unittest discover -s scripts -p test_local_pr_check.py'])
         self.head_files = set()
-        self.assertEqual(self.plan(['scripts/check-suggestion-fixtures.py'])[0].steps,
+        self.assertEqual(self.plan(['scripts/local-pr-check.py'])[0].steps,
                          [['git', 'diff', '--check', 'base', 'head']])
 
     def test_presentation_uses_app_build_without_audio_or_package_tests(self):
-        for path in ('Sources/Jot/ActivityView.swift', 'Sources/Jot/TranscriptView+Settings.swift'):
+        for path in ('Sources/Jot/ActivityView.swift', 'Sources/Jot/TranscriptView+Settings.swift',
+                     'Sources/JotService/JotTheme.swift', 'Sources/JotService/SuggestionCard.swift'):
             with self.subTest(path=path):
                 self.assertEqual(names(self.plan([path])), ['portable', 'app-build'])
                 self.assertEqual(check.manual_checks([path]), {'app-behavior'})
 
     def test_store_capture_lifecycle_and_unknown_app_sources_keep_recovery(self):
         for path in ('Sources/JotCore/TranscriptStore.swift', 'Sources/JotCore/ServiceLifecycle.swift',
-                     'Sources/Jot/CaptureController.swift', 'Sources/Jot/DictationInput.swift', 'Sources/Jot/NewOwner.swift'):
+                     'Sources/JotService/CaptureController.swift', 'Sources/JotService/DictationInput.swift', 'Sources/Jot/NewOwner.swift'):
             with self.subTest(path=path):
                 self.assertIn('recovery-checks', names(self.plan([path])))
 
@@ -74,11 +75,11 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(names(gates), ['portable', 'swift-test', 'app-build', 'recovery-checks', 'accuracy'])
         self.assertEqual(gates[4].status, 'unavailable', 'no lab set named')
         self.assertIn('JOT_LAB_SET', gates[4].note)
-        gates = self.plan(['Sources/Jot/Transcriber.swift'], lab_set='/sets/synthetic')
+        gates = self.plan(['Sources/JotService/Transcriber.swift'], lab_set='/sets/synthetic')
         accuracy = gates[-1]
         self.assertEqual(accuracy.name, 'accuracy')
         self.assertEqual(accuracy.steps, [[sys.executable, 'scripts/lab-accuracy-check.py', '--set', '/sets/synthetic', '--baseline-ref', 'base']])
-        self.assertEqual(self.plan(['Sources/Jot/Transcriber.swift'], lab_set='/sets/synthetic', skip={'accuracy'})[-1].status, 'skipped')
+        self.assertEqual(self.plan(['Sources/JotService/Transcriber.swift'], lab_set='/sets/synthetic', skip={'accuracy'})[-1].status, 'skipped')
         for path in ('docs/TUNING.md', 'Sources/JotCore/TranscriptExport.swift', 'Sources/Jot/SessionsView.swift'):
             self.assertNotIn('accuracy', names(self.plan([path], lab_set='/sets/synthetic')), path)
         self.assertNotIn('accuracy', names(self.plan(['README.md'], everything=True)), '--all without a set stays four gates')
@@ -103,7 +104,7 @@ class PlanTests(unittest.TestCase):
 
     @patch.object(check.platform, 'system', return_value='Linux')
     def test_mac_gates_are_unavailable_elsewhere(self, system):
-        gates = self.plan(['Sources/Jot/SessionLibrary.swift'], skip={'portable'})
+        gates = self.plan(['Sources/JotService/SessionLibrary.swift'], skip={'portable'})
         self.assertEqual([gate.status for gate in gates], ['skipped', 'unavailable', 'unavailable'])
 
     def test_verdict(self):
@@ -172,7 +173,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(check.manual_checks(['Resources/Info.plist']), {'app-behavior'})
         self.assertEqual(check.manual_checks(['Sources/JotEngine/SpeechPipeline.swift']),
                          {'app-behavior', 'real-model-audio'})
-        for path in ('Sources/Jot/Transcriber.swift', 'Sources/JotCore/TranscriptionTuning.swift',
+        for path in ('Sources/JotService/Transcriber.swift', 'Sources/JotCore/TranscriptionTuning.swift',
                      'Sources/JotEngine/RecognitionCommitWindow.swift', 'Sources/JotCore/ListeningState.swift',
                      'scripts/check-recovery-flow.swift', 'scripts/recovery-checks/RecoveryFlowChecks+QuietCPU.swift',
                      'scripts/check-capture-flow.swift', 'scripts/check-store-responsiveness.swift',
@@ -557,7 +558,7 @@ class WorktreeTests(unittest.TestCase):
         self.assert_local_report_incomplete(31)
 
     def test_simulated_transcriber_change_without_real_model_check_cannot_pass(self):
-        head = self.open_pull_request(32, 'fake Swift\n', 'Sources/Jot/Transcriber.swift')
+        head = self.open_pull_request(32, 'fake Swift\n', 'Sources/JotService/Transcriber.swift')
         path = self.clone.parent / 'attestation.json'
         data = {'head': head, 'baseHead': self.git('rev-parse', 'main'), 'reviewer': 'Local tester',
                 'checks': {'app-behavior': {'result': 'passed', 'details': 'Exercised UI only'}}}

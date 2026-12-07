@@ -2,8 +2,7 @@
 import PackageDescription
 let package = Package(name: "JotCore", platforms: [.macOS(.v14)], products: [
     .library(name: "JotCore", targets: ["JotCore"]),
-    .executable(name: "jot", targets: ["JotCLI"]),
-    .executable(name: "jot-suggestion-eval", targets: ["JotSuggestionEvaluation"])
+    .executable(name: "jot", targets: ["JotCLI"])
 ], dependencies: [
     .package(url: "https://github.com/FluidInference/FluidAudio.git", revision: "5c19d5e12320e22bbfb7a1877b089d2665a69add"),
     // SQLCipher built from source: the transcript database is encrypted page by page. The product replaces the system SQLite, so no target links libsqlite3.
@@ -12,9 +11,7 @@ let package = Package(name: "JotCore", platforms: [.macOS(.v14)], products: [
     .target(name: "JotCore", dependencies: [.product(name: "SQLCipher", package: "swift-sqlcipher")]),
     .target(name: "JotEngine", dependencies: ["JotCore", .product(name: "FluidAudio", package: "FluidAudio")]),
     .executableTarget(name: "JotCLI", dependencies: ["JotCore"]),
-    .executableTarget(name: "JotSuggestionEvaluation", dependencies: ["JotCore"]),
     .testTarget(name: "JotCoreTests", dependencies: ["JotCore", .product(name: "SQLCipher", package: "swift-sqlcipher")]),
     .testTarget(name: "JotEngineTests", dependencies: ["JotEngine", .product(name: "FluidAudio", package: "FluidAudio")]),
-    .testTarget(name: "JotCLITests", dependencies: ["JotCLI"]),
-    .testTarget(name: "JotSuggestionEvaluationTests", dependencies: ["JotSuggestionEvaluation"])
+    .testTarget(name: "JotCLITests", dependencies: ["JotCLI"])
 ], swiftLanguageModes: [.v6])

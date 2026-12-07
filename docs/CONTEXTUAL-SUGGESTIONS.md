@@ -1,6 +1,6 @@
 # Contextual suggestions in Jot
 
-Status: product direction agreed September 25, 2026. The first slice shipped on September 26 (#89, #91: double-tap Fn requests, Tab accepts, drafting from notes and rewriting a selection). Since September 27 every request uses one context window, ten minutes by default: recent speech with speakers, agent messages handed over `context.add`, and the visible conversation. After live use the same day, text with no selection is continued at the cursor rather than rewritten as a whole-field draft; a selection is still rewritten ([results](evaluation/contextual-suggestions/results/2026-09-27-v5/README.md)). The Terminal bridge and the remaining contracts below are still plans. This document supersedes the earlier research-only suggestion of a Codex-only, field-only experiment. It authorizes no capture, shell configuration or integration changes by itself.
+Status: product direction agreed September 25, 2026. The first slice shipped on September 26 (#89, #91: double-tap Fn requests, Tab accepts, drafting from notes and rewriting a selection). Since September 27 every request uses one context window, ten minutes by default: recent speech with speakers, agent messages handed over `context.add`, and the visible conversation. After live use the same day, text with no selection is continued at the cursor rather than rewritten as a whole-field draft; a selection is still rewritten (September 27 results archived at git tag `archive/suggestion-eval`). The Terminal bridge and the remaining contracts below are still plans. This document supersedes the earlier research-only suggestion of a Codex-only, field-only experiment. It authorizes no capture, shell configuration or integration changes by itself.
 
 ## Outcome
 
@@ -30,10 +30,10 @@ The initial source baseline is Jot `7a56879`. This is a code/evidence inventory,
 
 | Existing component | Reuse | Missing work |
 | --- | --- | --- |
-| [DictationInput](../Sources/Jot/DictationInput.swift) | Focused AX field, secure-field exclusion, focus generation, insertion and readback | Draft/selection revisions, conversation identity, suggestion lifetime; require exact text readback for the first acceptance proof |
-| [DictationHighlight](../Sources/Jot/DictationHighlight.swift) | Nonactivating panel and field geometry | Suggestion text, source affordance, dismissal and acceptance |
+| [DictationInput](../Sources/JotService/DictationInput.swift) | Focused AX field, secure-field exclusion, focus generation, insertion and readback | Draft/selection revisions, conversation identity, suggestion lifetime; require exact text readback for the first acceptance proof |
+| [DictationHighlight](../Sources/JotService/DictationHighlight.swift) | Nonactivating panel and field geometry | Suggestion text, source affordance, dismissal and acceptance |
 | [TranscriptStore](../Sources/JotCore/TranscriptStore.swift) | Local transcript rows, sessions, speaker labels, times, cleaned text and search | Bounded retrieval by relevance and context scope; invalidation on edits/deletion; no full-library scan per focus event |
-| [LocalServiceServer](../Sources/JotCore/LocalServiceServer.swift), [SpeechServiceIPC](../Sources/Jot/SpeechServiceIPC.swift) | Bundled helper and same-user Unix socket | Suggestion and context-ingest contracts with short deadlines and client capabilities |
+| [LocalServiceServer](../Sources/JotCore/LocalServiceServer.swift), [SpeechServiceIPC](../Sources/JotService/SpeechServiceIPC.swift) | Bundled helper and same-user Unix socket | Suggestion and context-ingest contracts with short deadlines and client capabilities |
 | [MCPTool](../Sources/JotCore/MCPTool.swift), [JotCLI](../Sources/JotCLI/JotCLI.swift) | Agents can request Jot context and controls | Explicit inbound context contribution; MCP is not an automatic feed of client conversations |
 | `OnDeviceModel` (JotCore) | On-device availability and fresh text/structured generation through FoundationModels | Jot-owned prompts, scheduling, retrieval and acceptance policy |
 | [apple-fm-terminal](https://github.com/StoneHub/apple-fm-terminal) | ZLE buffer/cursor/directory tracking, `POSTDISPLAY`, Tab/Escape, stale-result checks | Bundle and manage the bridge from Jot; replace its direct model call; add contextual empty-buffer support |

@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import JotCore
 import JotEngine
+@testable import JotService
 
 /// `JotRecoveryChecks --listening-overhead` measures what the service itself does around recognition while it listens, with recognition stubbed to return at once: the once-a-second status work, the 0.2-second timer tick that drains the microphone, saving a row, and how often each of them tells every screen to redraw (`objectWillChange`). Nothing here starts a microphone or a window; the redraw cost itself is the screens', measured on the installed app. `JOT_OVERHEAD_SECONDS` sizes the wall-clock runs.
 extension RecoveryFlowChecks {
