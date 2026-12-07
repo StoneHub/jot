@@ -27,7 +27,7 @@ Prefer lifecycle events, observers and hooks over recurring state polling. Every
 
 Use the Mac's accent color and native Liquid Glass where available. Keep a material fallback for macOS 14–25.
 
-Take radii, accent tints, card padding and display type from `JotTheme` (`Sources/Jot/JotTheme.swift`), read the accent from `\.jotAccent`, and reuse the shared surfaces in `GlassStyles.swift` (`JotCard`, `GroupSurface`, `WellSurface`, `AccentFill`) instead of adding literals or private card types.
+Take radii, accent tints, card padding and display type from `JotTheme` (`Sources/JotService/JotTheme.swift`), read the accent from `\.jotAccent`, and reuse the shared surfaces in `GlassStyles.swift` (`JotCard`, `GroupSurface`, `WellSurface`, `AccentFill`) instead of adding literals or private card types.
 
 Jot uses no DevFeedback overlay, commands, or view tags. Keep performance investigation in local reports and CLI diagnostics, outside the product UI, unless Monroe asks for a UI change.
 

@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import JotCore
+import JotService
 
 /// Every control row shares one grammar: a 20-point gutter for a symbol or status dot, a title with an optional caption, and the control on the right edge.
 private struct ControlRow<Control: View>: View {

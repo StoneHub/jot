@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import JotCore
 import JotEngine
+@testable import JotService
 
 extension RecoveryFlowChecks {
     /// Quiet and a stalled microphone are measured on the injected clock, so a tick at a later fake time reaches them without waiting.

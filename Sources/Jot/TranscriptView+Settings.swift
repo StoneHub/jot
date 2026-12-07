@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import JotCore
+import JotService
 
 /// A titled card of setting rows; the caller places a RowDivider between rows.
 struct SettingsGroup<Rows: View>: View {

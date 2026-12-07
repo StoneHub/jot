@@ -1,5 +1,6 @@
 import SwiftUI
 import JotCore
+import JotService
 
 /// The optional model outside Apple Intelligence: where it is, its key, and which features use it. Apple Intelligence stays
 /// the default; each feature has its own switch, off until turned on, and the group says where text goes first.

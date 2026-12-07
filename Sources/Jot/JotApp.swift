@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import JotCore
+import JotService
 
 #if !JOT_WINDOW_CHECKS
 @main

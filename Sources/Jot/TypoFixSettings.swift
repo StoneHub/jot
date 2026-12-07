@@ -1,5 +1,6 @@
 import SwiftUI
 import JotCore
+import JotService
 
 /// General → Fix typos: the switch and its shortcut.
 struct TypoFixSettings: View {

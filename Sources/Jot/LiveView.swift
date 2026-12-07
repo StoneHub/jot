@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import JotCore
+import JotService
 
 /// The session being recorded, oldest row at the top and the newest at the bottom. While it records, the newest line is large and the earlier
 /// ones step back, and a rail beside the feed shows each speaker's share of the talking. Idle, it shows the tail of the last session with the same start controls.

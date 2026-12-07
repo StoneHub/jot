@@ -1,18 +1,7 @@
 import AppKit
 import SwiftUI
 import JotCore
-
-extension ShortcutModifiers {
-    init(_ flags: CGEventFlags) {
-        var value: Self = []
-        if flags.contains(.maskControl) { value.insert(.control) }
-        if flags.contains(.maskAlternate) { value.insert(.option) }
-        if flags.contains(.maskShift) { value.insert(.shift) }
-        if flags.contains(.maskCommand) { value.insert(.command) }
-        if flags.contains(.maskSecondaryFn) { value.insert(.fn) }
-        self = value
-    }
-}
+import JotService
 
 /// Which of Jot's shortcuts a button changes.
 enum ShortcutPurpose {

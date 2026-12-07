@@ -3,6 +3,7 @@ import AVFoundation
 import Foundation
 import JotCore
 import JotEngine
+@testable import JotService
 
 /// Builds as the separate JotRecoveryChecks tool. Exercises the real speech
 /// controller with an isolated SQLite store, synthetic audio and delivery.

@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import JotCore
+import JotService
 
 /// One sheet names a speaker from Live or Sessions; the label is scoped to the row's session.
 struct SpeakerNameSheet: View {

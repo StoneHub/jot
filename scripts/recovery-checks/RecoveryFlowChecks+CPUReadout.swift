@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import JotCore
 import JotEngine
+@testable import JotService
 
 extension RecoveryFlowChecks {
     @MainActor static func checkResourceReadoutTransitions(directory: URL) async throws {

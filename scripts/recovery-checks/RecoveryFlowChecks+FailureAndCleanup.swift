@@ -1,6 +1,7 @@
 import Foundation
 import JotCore
 import JotEngine
+@testable import JotService
 
 extension RecoveryFlowChecks {
     @MainActor static func checkFailureAndCleanup(directory: URL) async throws {

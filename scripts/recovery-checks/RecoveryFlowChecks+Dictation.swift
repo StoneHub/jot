@@ -1,6 +1,7 @@
 import Foundation
 import JotCore
 import JotEngine
+@testable import JotService
 
 extension RecoveryFlowChecks {
     /// A one-word hold bypasses prose generation even when cleanup is enabled. Recognition stays saved as heard.

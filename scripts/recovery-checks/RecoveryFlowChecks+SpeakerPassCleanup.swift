@@ -1,6 +1,7 @@
 import Foundation
 import JotCore
 import JotEngine
+@testable import JotService
 
 extension RecoveryFlowChecks {
     /// Holds phrase cleanup until opened, and says when a phrase is waiting at it.

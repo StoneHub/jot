@@ -34,7 +34,6 @@ def main():
         "toolsPresent": {name: shutil.which(name) is not None for name in ("git", "python3", "gh", "rg")},
         "portableChecks": [
             "python3 -m unittest discover -s scripts -p 'test_*.py'",
-            "python3 scripts/check-suggestion-fixtures.py",
             "git diff --check",
         ],
         "macValidation": "Not run. Jot needs Apple SDKs; Linux Swift cannot build the current package.",

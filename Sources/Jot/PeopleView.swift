@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import JotCore
+import JotService
 
 /// The voices Jot remembers. Deleting one forgets the voice; names already written into sessions stay.
 struct PeopleView: View {

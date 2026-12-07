@@ -24,16 +24,16 @@ STATUS_CONTEXT = 'jot/local-macos-validation'
 # context never claims them; STATUS_CONTEXT stays the stricter, attested one.
 GATE_STATUS_CONTEXT = 'jot/local-pr-check'
 SWIFT_TRIGGERS = ('Sources/JotCore/', 'Sources/JotEngine/', 'Sources/JotCLI/',
-                  'Sources/JotSuggestionEvaluation/', 'Tests/', 'Package.swift', 'Package.resolved')
+                  'Tests/', 'Package.swift', 'Package.resolved')
 APP_TRIGGERS = ('Sources/', 'Resources/', 'project.yml', 'Jot.xcodeproj/', 'Package.swift', 'Package.resolved',
                 'LICENSE', 'scripts/build-install.py', 'scripts/signing.py')
-RECOVERY_TRIGGERS = ('Sources/JotCore/', 'Sources/JotEngine/', 'scripts/check-recovery-flow.swift',
+RECOVERY_TRIGGERS = ('Sources/JotCore/', 'Sources/JotEngine/', 'Sources/JotService/', 'scripts/check-recovery-flow.swift',
                      'scripts/recovery-checks/', 'scripts/check-capture-flow.swift',
                      'scripts/check-store-responsiveness.swift', 'scripts/check-shortcut-input.swift', 'project.yml',
                      'Package.swift', 'Package.resolved')
 # Recognition, speakers and cleanup: a change here needs the lab accuracy comparison against the base (#222).
-ACCURACY_TRIGGERS = ('Sources/JotEngine/', 'Sources/JotLab/', 'Sources/Jot/Transcriber.swift', 'Sources/Jot/LiveCleanup.swift',
-                     'Sources/Jot/SpeakerRecognizer.swift', 'Sources/JotCore/PhraseCleanup.swift', 'Sources/JotCore/TranscriptGrouping.swift',
+ACCURACY_TRIGGERS = ('Sources/JotEngine/', 'Sources/JotLab/', 'Sources/JotService/Transcriber.swift', 'Sources/JotService/LiveCleanup.swift',
+                     'Sources/JotService/SpeakerRecognizer.swift', 'Sources/JotCore/PhraseCleanup.swift', 'Sources/JotCore/TranscriptGrouping.swift',
                      'Sources/JotCore/TranscriptionTuning.swift', 'Sources/JotCore/TuningPreset.swift', 'Sources/JotCore/SpeakerPassRelabel.swift',
                      'Sources/JotCore/SpeakerAssignment.swift', 'Sources/JotCore/SpeakerModelFeed.swift', 'Sources/JotCore/CaptureChunkScheduler.swift',
                      'Sources/JotCore/NoiseFillers.swift', 'Sources/JotCore/WordErrorRate.swift', 'Sources/JotCore/LabScore.swift',
@@ -41,8 +41,8 @@ ACCURACY_TRIGGERS = ('Sources/JotEngine/', 'Sources/JotLab/', 'Sources/Jot/Trans
                      'Sources/JotCore/LabSet.swift', 'Package.resolved')
 # These presentation files do not own capture, persistence or delivery. New/unknown app files stay conservative.
 PRESENTATION_FILES = {f'Sources/Jot/{name}.swift' for name in (
-    'ActivityLiveImpact', 'ActivityView', 'GlassStyles', 'InfoButton', 'JotTheme', 'LiveTranscriptText', 'LiveView', 'ModelsUpdatesView',
-    'PeopleView', 'SessionsView', 'SetupView', 'ShortcutSettings', 'SuggestionCard', 'TranscriptView',
+    'ActivityLiveImpact', 'ActivityView', 'GlassStyles', 'InfoButton', 'LiveTranscriptText', 'LiveView', 'ModelsUpdatesView',
+    'PeopleView', 'SessionsView', 'SetupView', 'ShortcutSettings', 'TranscriptView',
     'TranscriptView+Settings', 'VocabularyView')}
 TOOL_TESTS = {
     'scripts/local-pr-check.py': ('test_local_pr_check.py',),
@@ -52,18 +52,13 @@ TOOL_TESTS = {
     'scripts/release.py': ('test_release_install.py', 'test_release_notes.py', 'test_notarization.py', 'test_insertion_matrix.py'),
     'scripts/insertion_matrix.py': ('test_insertion_matrix.py', 'test_release_notes.py'),
     'scripts/notarization.py': ('test_notarization.py', 'test_release_install.py'),
-    'scripts/check-suggestion-fixtures.py': ('test_suggestion_fixtures.py',),
-    'scripts/check-suggestion-results.py': ('test_suggestion_results.py',),
     'scripts/compare-quiet-cpu.py': ('test_compare_quiet_cpu.py',),
     'scripts/compare-lab-scores.py': ('test_compare_lab_scores.py', 'test_lab_accuracy_check.py'),
     'scripts/lab-accuracy-check.py': ('test_lab_accuracy_check.py',),
     'scripts/make-lab-set.py': ('test_make_lab_set.py',),
     'Sources/JotLab/main.swift': ('test_lab_output_paths.py', 'test_lab_signal_cleanup.py'),
     'Sources/JotCore/LabError.swift': ('test_lab_output_paths.py',),
-    'docs/evaluation/contextual-suggestions/scenarios.json': ('test_suggestion_fixtures.py', 'test_suggestion_results.py'),
 }
-FIXTURE_TRIGGERS = ('scripts/check-suggestion-fixtures.py', 'scripts/test_suggestion_fixtures.py',
-                    'docs/evaluation/contextual-suggestions/scenarios.json')
 NOT_COVERED = ('interactive UI, Accessibility and physical Fn behavior',
                'installed-app, updater and live capture behavior',
                'the real-app insertion matrix (scripts/insertion_matrix.py, run before a release)',
@@ -121,9 +116,6 @@ def plan(files, head_files, merge_base, head, filters=(), everything=False, skip
     else:
         portable += [[python, '-m', 'unittest', 'discover', '-s', 'scripts', '-p', name]
                      for name in sorted(selected_tests & available_tests)]
-    for script, needed in (('check-suggestion-fixtures.py', touches(files, FIXTURE_TRIGGERS)),):
-        if (everything or needed) and f'scripts/{script}' in head_files:
-            portable.append([python, f'scripts/{script}'])
     gates = [Gate('portable', 'Portable checks', portable, reason='always')]
 
     if everything or filters or touches(files, SWIFT_TRIGGERS):

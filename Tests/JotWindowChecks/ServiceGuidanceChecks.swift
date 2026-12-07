@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import JotCore
+@testable import JotService
 import SwiftUI
 
 /// Run the real TranscriptView in an owned window with a fresh CFFIXED_USER_HOME.

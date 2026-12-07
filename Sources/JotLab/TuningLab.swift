@@ -1,6 +1,7 @@
 import Foundation
 import JotCore
 import JotEngine
+import JotService
 
 /// `jot lab`: runs one recording through the real listening path once per recognition run its variants need, then
 /// builds every variant's rows from that run's words, the offline speaker pass, and the variant's grouping settings.

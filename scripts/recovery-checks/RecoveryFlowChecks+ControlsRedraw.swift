@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import JotCore
 import JotEngine
+@testable import JotService
 
 extension RecoveryFlowChecks {
     /// What a screen that observes only the service shows for Install Update and the shortcut button. SwiftUI reads a screen's values on a later turn of the main actor than objectWillChange, so a change that no publish follows stays on screen.

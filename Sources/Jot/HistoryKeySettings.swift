@@ -1,5 +1,6 @@
 import AppKit
 import JotCore
+import JotService
 import SwiftUI
 
 /// The history key, under Settings → Privacy. Showing it is for opening this Mac's history on another Mac; entering one

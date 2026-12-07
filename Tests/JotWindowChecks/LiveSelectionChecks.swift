@@ -1,5 +1,6 @@
 import AppKit
 import JotCore
+@testable import JotService
 import SwiftUI
 
 /// Drags across the rows of the real LiveView with synthetic mouse events sent to its window; the pointer itself does not move.

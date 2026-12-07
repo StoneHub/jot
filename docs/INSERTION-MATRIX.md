@@ -1,7 +1,7 @@
 # Real-app insertion matrix
 
 `local-pr-check`'s gates prove that dictation's delivery code builds and behaves against a synthetic field. They never
-put text into a real app. This matrix does: the app's own `DictationInput` code (`Sources/Jot/DictationInput*.swift`)
+put text into a real app. This matrix does: the app's own `DictationInput` code (`Sources/JotService/DictationInput*.swift`)
 delivers one fixed phrase into real apps, reads each field back through Accessibility, and a password field has to
 refuse it. It is the release checklist for dictation: `release.py` refuses to cut a release unless the matrix passed on
 the exact commit being released.

@@ -1,6 +1,7 @@
 import Foundation
 import JotCore
 import JotEngine
+@testable import JotService
 
 extension RecoveryFlowChecks {
     /// A session whose final block fails still gets its phrase cleaned (#228). Before, the rows stayed buffered: the session

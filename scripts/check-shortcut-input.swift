@@ -1,5 +1,6 @@
 import Foundation
 import JotCore
+@testable import JotService
 
 /// Pure state checks: these never install an event tap or touch a user's field.
 enum ShortcutInputChecks {
