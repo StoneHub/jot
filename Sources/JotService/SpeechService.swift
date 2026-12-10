@@ -351,8 +351,7 @@ public final class SpeechService: ObservableObject {
             let key = try dependencies.historyKey(JotPaths.directory)
             let opened = try await storeExecutor.perform { try TranscriptStore(directory: JotPaths.directory, key: key) }
             library.store = opened
-            // Diagnostics are best effort; a telemetry schema failure must not stop capture or history access.
-            suggestionHistory = try? await storeExecutor.perform { try SuggestionHistory(sharing: opened) }
+            suggestionHistory = SuggestionHistory()
             usageReporter.start()
             // Converts interrupted holds with the vocabulary loaded above.
             try await dictation.finalizeInterruptedAttempts()
