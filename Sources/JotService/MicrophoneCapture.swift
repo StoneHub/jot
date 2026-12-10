@@ -19,17 +19,12 @@ public protocol MicrophoneSource: AnyObject {
 }
 
 final class MicrophoneCapture: MicrophoneSource, @unchecked Sendable {
-    private let lock = NSLock()
+    private let queue = AudioSampleQueue(queueLimit: AudioClock.samples(seconds: 8))
     private var engine = AVAudioEngine()
     private let callbacks = DispatchGroup()
-    private var pending: [Float] = []
     private var tapInstalled = false
-    private var dropped = 0
-    private var lastAudio = Date.distantPast
-    private var rms: Float = 0
     private var selectedInputUID: String?
     private var configurationChangeFilter = AudioConfigurationChangeFilter()
-    private static let queueLimit = AudioClock.samples(seconds: 8)
     var running: Bool { engine.isRunning }
 
     func setInput(uid: String?) throws {
@@ -67,25 +62,16 @@ final class MicrophoneCapture: MicrophoneSource, @unchecked Sendable {
         let source = input.outputFormat(forBus: 0)
         guard source.sampleRate > 0, source.channelCount > 0,
               let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(AudioClock.sampleRate), channels: 1, interleaved: false),
-              let converter = AVAudioConverter(from: source, to: target) else {
+              let resampler = ReusablePCMConverter(from: source, to: target, initialInputFrames: 4096) else {
             throw JotError.message("No usable microphone input. Check the macOS input device.")
         }
-        lock.lock(); pending.removeAll(); dropped = 0; lock.unlock()
+        queue.reset()
         input.installTap(onBus: 0, bufferSize: 4096, format: source) { [weak self] buffer, _ in
             guard let self else { return }
             self.callbacks.enter()
             defer { self.callbacks.leave() }
-            let capacity = AVAudioFrameCount(ceil(Double(buffer.frameLength) * Double(AudioClock.sampleRate) / source.sampleRate) + 32)
-            guard let converted = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
-            var supplied = false
-            var error: NSError?
-            converter.convert(to: converted, error: &error) { _, status in
-                if supplied { status.pointee = .noDataNow; return nil }
-                supplied = true; status.pointee = .haveData; return buffer
-            }
-            guard error == nil, let channel = converted.floatChannelData?[0] else { return }
-            let samples = Array(UnsafeBufferPointer(start: channel, count: Int(converted.frameLength)))
-            self.accept(samples)
+            guard let samples = resampler.convert(buffer) else { return }
+            self.queue.append(samples)
         }
         tapInstalled = true
         do { engine.prepare(); try engine.start() }
@@ -94,25 +80,12 @@ final class MicrophoneCapture: MicrophoneSource, @unchecked Sendable {
         configurationChangeFilter.expectSelectionChange(at: ProcessInfo.processInfo.systemUptime)
     }
 
-    private func accept(_ samples: [Float]) {
-        lock.lock(); defer { lock.unlock() }
-        lastAudio = Date()
-        pending.append(contentsOf: samples)
-        if pending.count > Self.queueLimit { let excess = pending.count - Self.queueLimit; pending.removeFirst(excess); dropped += excess }
-    }
-
     var bufferedSampleCount: Int {
-        lock.lock(); defer { lock.unlock() }; return pending.count
+        queue.bufferedSampleCount
     }
 
     func drain() -> (samples: [Float], dropped: Int, lastAudio: Date, rms: Float) {
-        lock.lock(); defer { lock.unlock() }
-        if !pending.isEmpty {
-            rms = sqrt(pending.reduce(0) { $0 + $1 * $1 } / Float(pending.count))
-        }
-        let result = (pending, dropped, lastAudio, rms)
-        pending = []; dropped = 0
-        return result
+        queue.drain()
     }
 
     func stop() {

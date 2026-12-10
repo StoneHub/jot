@@ -154,4 +154,40 @@ final class EncryptedAudioTests: XCTestCase {
         XCTAssertThrowsError(try swappedReader.readChunk(1))
         swappedReader.close()
     }
+
+    func testCursorBufferHandlesMixedSmallLargeAppendsAndRandomPread() throws {
+        let key = AudioEncryptionKey.random()
+        // 150 Float32 samples = 600 bytes => 9 full 64-byte chunks + 24-byte final chunk (10 chunks total).
+        let samples = (0..<150).map { Float($0) * 0.75 - 40.0 }
+        let plain = samples.withUnsafeBufferPointer { Data(buffer: $0) }
+        // Mix: large initial direct-slice append (>2 chunks), tiny appends (<1 chunk), exact chunk, large append with existing tail, final tail.
+        let sizes = [140, 12, 16, 20, 64, 212, 8, 128]
+        let url = try writeEncrypted(
+            "mixed-cursor.jotaudio",
+            plaintext: plain,
+            key: key,
+            encoding: .float32,
+            chunkPlaintextBytes: 64,
+            appendSizes: sizes
+        )
+
+        let reader = try EncryptedAudioReader(url: url, key: key, expectedEncoding: .float32)
+        defer { reader.close() }
+        XCTAssertEqual(reader.chunkCount, 10)
+        XCTAssertEqual(reader.sampleCount, samples.count)
+
+        // Sequential sweep
+        var seq = Data()
+        for idx in 0..<reader.chunkCount {
+            seq.append(try reader.readChunk(idx))
+        }
+        XCTAssertEqual(seq, plain)
+
+        // Repeated random-order reads via pread
+        for idx in [9, 0, 5, 2, 8, 1, 9, 4, 7, 3, 6, 0] {
+            let start = idx * 64
+            let end = min(start + 64, plain.count)
+            XCTAssertEqual(try reader.readChunk(idx), plain.subdata(in: start..<end))
+        }
+    }
 }
