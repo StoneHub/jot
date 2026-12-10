@@ -8,9 +8,12 @@ final class LiveFeedTests: XCTestCase {
         Transcript(id: id, sessionID: session, startedAt: start, startSeconds: seconds, endSeconds: seconds + 1, text: text, speakerID: speaker, mode: "ambient")
     }
 
-    /// What a full read shows: the session in the store's order, grouped by the batch rules.
+    /// What a fresh read of the session shows: the rows on the session clock, heard dictation hidden,
+    /// then grouped by the batch rules. This is the same pipeline Sessions and exports use, so the
+    /// live feed built row by row must agree with it (#395).
     private func fullRead(_ rows: [Transcript], gap: Double = 1.5) -> [String] {
-        let ordered = rows.sorted { ($0.startedAt.addingTimeInterval($0.startSeconds), $0.id) < ($1.startedAt.addingTimeInterval($1.startSeconds), $1.id) }
+        let visible = TranscriptExport.withoutHeardDictation(TranscriptExport.sessionTimed(rows).filter(TranscriptExport.isSpoken))
+        let ordered = visible.sorted { ($0.startedAt.addingTimeInterval($0.startSeconds), $0.id) < ($1.startedAt.addingTimeInterval($1.startSeconds), $1.id) }
         return lines(TranscriptExport.paragraphs(TranscriptGrouping.foldContinuations(ordered, gap: gap), mergeWithin: gap))
     }
 
@@ -54,8 +57,12 @@ final class LiveFeedTests: XCTestCase {
         // A dictation row is saved after the speech around it, with its own start time and an offset of zero.
         let dictation = Transcript(id: "b", sessionID: "live", startedAt: start.addingTimeInterval(5), startSeconds: 0, endSeconds: 2, text: "Second.", mode: "dictation")
         feed.append([dictation])
+        // Live normalizes onto the session clock like Sessions does (#395): the dictation lands at 5s,
+        // not 0s, and its absolute spoken time is unchanged.
         XCTAssertEqual(feed.paragraphs.map(\.id), ["a", "b", "c"])
-        XCTAssertEqual(lines(feed.paragraphs), fullRead(rows + [dictation]))
+        XCTAssertEqual(feed.paragraphs.map { $0.startedAt.addingTimeInterval($0.startSeconds) },
+                       (rows + [dictation]).map { $0.startedAt.addingTimeInterval($0.startSeconds) }.sorted())
+        XCTAssertEqual(feed.paragraphs.first { $0.id == "b" }?.startSeconds, 5, "A mid-session hold moves onto the session clock")
     }
 
     /// The store breaks a tie in start time by id, so a row appended at the same moment as a shown row goes before it when its id sorts first.
@@ -140,8 +147,61 @@ final class LiveFeedTests: XCTestCase {
                 }
                 feed.replace(texts: texts)
             }
-            XCTAssertEqual(lines(feed.paragraphs), fullRead(saved), "after step \(step)")
+            let expected = fullRead(saved)
+            XCTAssertEqual(lines(feed.paragraphs), expected, "after step \(step)")
         }
+    }
+
+    // MARK: - #395: Live hides a held dictation that listening also heard, like Sessions and exports
+
+    /// A dictation whose span ambient rows cover at least half of is the same speech twice; Live drops it
+    /// and keeps the ambient rows, the same call TranscriptExport.withoutHeardDictation makes.
+    func testHeldDictationCoveredByAmbientIsHidden() {
+        var feed = LiveFeed()
+        // Ambient heard the whole 75-second hold, in segments across the same span.
+        let held = Transcript(id: "d", sessionID: "live", startedAt: start, startSeconds: 0, endSeconds: 75, text: "Second.", mode: "dictation")
+        let ambient = (0..<25).map { Transcript(id: "a\($0)", sessionID: "live", startedAt: start.addingTimeInterval(Double($0) * 3), startSeconds: Double($0) * 3, endSeconds: Double($0) * 3 + 3, text: "segment\($0 + 1)", mode: "ambient") }
+        feed.show(sessionID: "live", rows: ambient + [held], labels: [:], gap: 1.5)
+        XCTAssertEqual(feed.paragraphs.allSatisfy { $0.mode == "ambient" }, true, "Live kept a held dictation that ambient covered")
+        XCTAssertEqual(feed.paragraphs.contains { $0.id == "d" }, false)
+        // The same hold left alone (no ambient) is kept.
+        var solo = LiveFeed()
+        solo.show(sessionID: "live", rows: [held], labels: [:], gap: 1.5)
+        XCTAssertEqual(solo.paragraphs.map(\.id), ["d"], "An uncovered dictation must still show")
+    }
+
+    /// A dictation arriving after the speech that covers it is hidden too: the rule is applied as rows
+    /// arrive, in either order, so a hold saved last does not linger as an Unattributed block.
+    func testDictationHiddenWhenAmbientArrivesAfterIt() {
+        var feed = LiveFeed()
+        // The hold is saved first, on its own, and shows.
+        let held = Transcript(id: "d", sessionID: "live", startedAt: start, startSeconds: 0, endSeconds: 75, text: "Second.", mode: "dictation")
+        feed.show(sessionID: "live", rows: [held], labels: [:], gap: 1.5)
+        XCTAssertEqual(feed.paragraphs.map(\.id), ["d"])
+        // Ambient that covers the whole hold arrives later; the hold must disappear.
+        let ambient = (0..<25).map { Transcript(id: "a\($0)", sessionID: "live", startedAt: start.addingTimeInterval(Double($0) * 3), startSeconds: Double($0) * 3, endSeconds: Double($0) * 3 + 3, text: "segment\($0 + 1)", mode: "ambient") }
+        feed.append(ambient)
+        XCTAssertEqual(feed.paragraphs.contains { $0.id == "d" }, false, "A held dictation that later ambient covered stayed shown")
+        // And it agrees with a fresh read of the same rows.
+        XCTAssertEqual(lines(feed.paragraphs), fullRead(ambient + [held]))
+    }
+
+    /// Ambient rows carry no speaker, so an uncovered dictation that cannot be named shows as "Dictation",
+    /// the same neutral name an anonymous ambient speaker gets; it is not labeled "Unattributed".
+    func testUncoveredDictationWithoutSpeakerIsNamedDictation() {
+        var feed = LiveFeed()
+        let held = Transcript(id: "d", sessionID: "live", startedAt: start, startSeconds: 0, endSeconds: 4, text: "A note.", mode: "dictation")
+        // Ambient covers only the first second, under half the hold, so the dictation stays.
+        let ambient = [Transcript(id: "a", sessionID: "live", startedAt: start, startSeconds: 0, endSeconds: 1, text: "Yes.", mode: "ambient")]
+        feed.show(sessionID: "live", rows: ambient + [held], labels: [:], gap: 1.5)
+        XCTAssertEqual(feed.paragraphs.contains { $0.id == "d" }, true, "A dictation covered under half its length must stay")
+        let dictation = feed.paragraphs.first { $0.id == "d" }
+        // The Live chip and copy use historyName, which names an unnamed dictation "Dictation", not
+        // the export wording "Unattributed".
+        XCTAssertEqual(dictation.flatMap { TranscriptExport.historyName($0) }, "Dictation", "An unnamed dictation should read as Dictation, not Unattributed")
+        XCTAssertEqual(dictation.flatMap { TranscriptExport.speakerName($0) }, "Unattributed", "Exports keep the Unattributed wording")
+        // historyName keeps the recorded time for the copy line.
+        XCTAssertEqual(dictation.flatMap { TranscriptExport.historyName($0) + " " + TranscriptExport.clock($0.startSeconds) }, "Dictation 0:00:00")
     }
 }
 

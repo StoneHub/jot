@@ -307,7 +307,7 @@ struct LiveView: View {
                     .overlay(Capsule().strokeBorder(accent.opacity(pill ? 0.7 : 0), style: StrokeStyle(lineWidth: 1, dash: [3, 2])))
             }.buttonStyle(.plain).help(named ? "Rename this speaker" : "Name this speaker")
         } else {
-            Text(TranscriptExport.speakerName(row)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            Text(TranscriptExport.historyName(row)).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
         }
     }
 
@@ -343,7 +343,7 @@ struct LiveView: View {
     static func plainText(_ rows: [Transcript]) -> String {
         rows.map { row in
             let time = row.startedAt.addingTimeInterval(row.startSeconds).formatted(.dateTime.hour().minute())
-            return "[\(time)] \(TranscriptExport.speakerName(row)): \(row.text)"
+            return "[\(time)] \(TranscriptExport.historyName(row)): \(row.text)"
         }.joined(separator: "\n")
     }
 
