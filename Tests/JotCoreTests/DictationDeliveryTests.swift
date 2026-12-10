@@ -9,6 +9,7 @@ final class DictationDeliveryTests: XCTestCase {
 
     @MainActor func testUnreadableClipboardRepresentationCannotBlockDirectInsertion() throws {
         let clipboard = NSPasteboard.withUniqueName()
+
         defer { clipboard.releaseGlobally() }
         let item = NSPasteboardItem()
         let provider = MissingClipboardData()
@@ -25,6 +26,7 @@ final class DictationDeliveryTests: XCTestCase {
 
     @MainActor func testDirectInsertionDoesNotReadOrChangeClipboard() throws {
         let clipboard = NSPasteboard.withUniqueName()
+
         defer { clipboard.releaseGlobally() }
         clipboard.setString("existing clipboard", forType: .string)
         let before = clipboard.changeCount
@@ -42,14 +44,6 @@ final class DictationDeliveryTests: XCTestCase {
         XCTAssertEqual(clipboard.string(forType: .string), "existing clipboard")
     }
 
-    @MainActor func testClipboardUsedOnlyWhenDirectInsertionCannotStart() throws {
-        var pasted = false
-        let route = try ClipboardInsertion.deliver(paste: { pasted = true }, type: { throw ClipboardInsertion.Failure.directUnavailable })
-        XCTAssertTrue(pasted)
-        XCTAssertEqual(route, "clipboard_hid")
-        enum FocusError: Error { case moved }
-        XCTAssertThrowsError(try ClipboardInsertion.deliver(paste: { XCTFail("Never retry after focus changes or partial delivery") }, type: { throw FocusError.moved }))
-    }
 
     func testUnicodeChunksNeverSplitSurrogatePairs() {
         let text = String(repeating: "a", count: 19) + "😀" + String(repeating: "👩🏽‍💻 café\n", count: 20)

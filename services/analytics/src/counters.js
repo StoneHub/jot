@@ -94,7 +94,6 @@ export const COUNTERS = new Set([
     "feature.cleanUpTranscriptions",
     "feature.suggestions",
     "feature.suggestionScreenContext",
-    "feature.suggestionWindowImage",
     "feature.typoFix",
     "feature.updateCheck",
     "feature.keepMacAwake",

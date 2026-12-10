@@ -5,6 +5,7 @@ import XCTest
 final class FieldInsertionReadbackTests: XCTestCase {
     func testExactUTF16ReplacementAndUnexpectedEdit() {
         let before = FieldInsertionSnapshot(value: "A😀 note", selection: NSRange(location: 1, length: 2))
+
         let inserted = FieldInsertionSnapshot(value: "Anew note", selection: NSRange(location: 4, length: 0))
         XCTAssertEqual(FieldInsertionReadback.compare(before, inserted, inserted: "new", requireValue: true), .verified)
         let edit = FieldInsertionSnapshot(value: "A😀 changed", selection: NSRange(location: 1, length: 2))
@@ -13,6 +14,7 @@ final class FieldInsertionReadbackTests: XCTestCase {
 
     func testMissingReadbackCannotVerifySelectionRewrite() {
         let before = FieldInsertionSnapshot(value: nil, selection: NSRange(location: 0, length: 0))
+
         let after = FieldInsertionSnapshot(value: nil, selection: NSRange(location: 3, length: 0))
         XCTAssertEqual(FieldInsertionReadback.compare(before, after, inserted: "new"), .verified)
         XCTAssertEqual(FieldInsertionReadback.compare(before, after, inserted: "new", requireValue: true), .unknown)
@@ -20,6 +22,7 @@ final class FieldInsertionReadbackTests: XCTestCase {
 
     func testAmbiguousWriteNeverDispatchesTextAgain() {
         XCTAssertFalse(FieldInsertionReadback.unknown.allowsAccessibilityRetry(after: .success))
+
         XCTAssertFalse(FieldInsertionReadback.unknown.allowsAccessibilityRetry(after: .cannotComplete))
         XCTAssertFalse(FieldInsertionReadback.unchanged.allowsAccessibilityRetry(after: .cannotComplete))
         XCTAssertFalse(FieldInsertionReadback.changed.allowsAccessibilityRetry(after: .attributeUnsupported))
@@ -30,6 +33,7 @@ final class FieldInsertionReadbackTests: XCTestCase {
 
     @MainActor func testAsyncPartialDispatchDoesNotFallBackToPaste() async throws {
         var pasted = false
+
         do {
             _ = try await ClipboardInsertion.deliver(paste: { pasted = true }, type: {
                 await Task.yield()
@@ -47,6 +51,7 @@ final class FieldInsertionReadbackTests: XCTestCase {
     }
     @MainActor func testCancelledPreparationFailureDoesNotPaste() async throws {
         var preparing = false
+
         var pasted = false
         let request = Task {
             try await ClipboardInsertion.deliver(paste: { await Task.yield(); pasted = true }, type: {

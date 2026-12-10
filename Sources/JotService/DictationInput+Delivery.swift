@@ -71,14 +71,8 @@ extension DictationInput {
                 }
             }
             // Prefer direct text events. Clipboard fallback is safe only if no direct events were sent.
-            path = try await ClipboardInsertion.deliver(paste: {
-                path = "clipboard_hid"
-                try await validateTransaction(target, generation: generation)
-                try paste(text, into: target)
-            }, type: {
-                path = "unicode_hid"
-                try await typeUnicode(text, into: target, generation: generation)
-            })
+            path = "unicode_hid"
+            try await typeUnicode(text, into: target, generation: generation)
             // Electron editors such as VS Code take typed text in turns and update their Accessibility value after it, so
             // an early read can hold part of the text: a changed value is final only once two reads in a row agree.
             // The text has been sent, so focus leaving now ends the read-back as unverified, never as not inserted.
