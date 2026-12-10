@@ -62,48 +62,92 @@ public enum EncryptedAudio {
         )
     }
 
+    static func writeUInt64LittleEndian(_ value: UInt64, into buffer: inout [UInt8], at offset: Int) {
+        var little = value.littleEndian
+        withUnsafeBytes(of: &little) { bytes in
+            buffer.withUnsafeMutableBytes { dst in
+                guard let srcBase = bytes.baseAddress, let dstBase = dst.baseAddress else { return }
+                memcpy(dstBase.advanced(by: offset), srcBase, MemoryLayout<UInt64>.size)
+            }
+        }
+    }
+
+    static func makeNonceBuffer() -> [UInt8] {
+        [UInt8](repeating: 0, count: 12)
+    }
+
+    static func makeAADBuffer(header: Data) -> [UInt8] {
+        var buffer = [UInt8](repeating: 0, count: headerBytes + 9)
+        header.withUnsafeBytes { src in
+            buffer.withUnsafeMutableBytes { dst in
+                guard let srcBase = src.baseAddress, let dstBase = dst.baseAddress else { return }
+                memcpy(dstBase, srcBase, min(header.count, headerBytes))
+            }
+        }
+        return buffer
+    }
+
+    static func nonce(chunkIndex: UInt64, buffer: inout [UInt8]) throws -> AES.GCM.Nonce {
+        writeUInt64LittleEndian(chunkIndex, into: &buffer, at: 4)
+        return try AES.GCM.Nonce(data: buffer)
+    }
+
+    static func updateAAD(_ buffer: inout [UInt8], chunkIndex: UInt64, isFinal: Bool) {
+        writeUInt64LittleEndian(chunkIndex, into: &buffer, at: headerBytes)
+        buffer[headerBytes + 8] = isFinal ? 1 : 0
+    }
+
     static func nonce(chunkIndex: UInt64) throws -> AES.GCM.Nonce {
-        var bytes = Data(capacity: 12)
-        withUnsafeBytes(of: UInt32(0).littleEndian) { bytes.append(contentsOf: $0) }
-        withUnsafeBytes(of: chunkIndex.littleEndian) { bytes.append(contentsOf: $0) }
-        return try AES.GCM.Nonce(data: bytes)
+        var buffer = makeNonceBuffer()
+        return try nonce(chunkIndex: chunkIndex, buffer: &buffer)
     }
 
     static func aad(header: Data, chunkIndex: UInt64, isFinal: Bool) -> Data {
-        var data = Data(capacity: headerBytes + 9)
-        data.append(header)
-        withUnsafeBytes(of: chunkIndex.littleEndian) { data.append(contentsOf: $0) }
-        data.append(isFinal ? 1 : 0)
-        return data
+        var buffer = makeAADBuffer(header: header)
+        updateAAD(&buffer, chunkIndex: chunkIndex, isFinal: isFinal)
+        return Data(buffer)
     }
 
-    static func seal(_ plaintext: Data, fileKey: SymmetricKey, header: Data, chunkIndex: UInt64, isFinal: Bool) throws -> Data {
+    static func seal<Plaintext: DataProtocol>(
+        _ plaintext: Plaintext,
+        fileKey: SymmetricKey,
+        nonceBuffer: inout [UInt8],
+        aadBuffer: inout [UInt8],
+        packetBuffer: inout [UInt8],
+        chunkIndex: UInt64,
+        isFinal: Bool
+    ) throws {
+        updateAAD(&aadBuffer, chunkIndex: chunkIndex, isFinal: isFinal)
         let sealed = try AES.GCM.seal(
             plaintext,
             using: fileKey,
-            nonce: try nonce(chunkIndex: chunkIndex),
-            authenticating: aad(header: header, chunkIndex: chunkIndex, isFinal: isFinal)
+            nonce: try nonce(chunkIndex: chunkIndex, buffer: &nonceBuffer),
+            authenticating: aadBuffer
         )
-        var packet = Data(capacity: sealed.ciphertext.count + sealed.tag.count)
-        packet.append(sealed.ciphertext)
-        packet.append(sealed.tag)
-        return packet
+        packetBuffer.removeAll(keepingCapacity: true)
+        packetBuffer.append(contentsOf: sealed.ciphertext)
+        packetBuffer.append(contentsOf: sealed.tag)
     }
 
-    static func open(_ packet: Data, fileKey: SymmetricKey, header: Data, chunkIndex: UInt64, isFinal: Bool) throws -> Data {
-        guard packet.count > tagBytes else {
-            throw StoreError.database("Encrypted audio chunk is truncated.")
-        }
-        let split = packet.index(packet.endIndex, offsetBy: -tagBytes)
+    static func open<Ciphertext: DataProtocol, Tag: DataProtocol>(
+        ciphertext: Ciphertext,
+        tag: Tag,
+        fileKey: SymmetricKey,
+        nonceBuffer: inout [UInt8],
+        aadBuffer: inout [UInt8],
+        chunkIndex: UInt64,
+        isFinal: Bool
+    ) throws -> Data {
+        updateAAD(&aadBuffer, chunkIndex: chunkIndex, isFinal: isFinal)
         let sealed = try AES.GCM.SealedBox(
-            nonce: try nonce(chunkIndex: chunkIndex),
-            ciphertext: packet[..<split],
-            tag: packet[split...]
+            nonce: try nonce(chunkIndex: chunkIndex, buffer: &nonceBuffer),
+            ciphertext: ciphertext,
+            tag: tag
         )
         return try AES.GCM.open(
             sealed,
             using: fileKey,
-            authenticating: aad(header: header, chunkIndex: chunkIndex, isFinal: isFinal)
+            authenticating: aadBuffer
         )
     }
 }
@@ -114,9 +158,12 @@ public final class EncryptedAudioWriter {
     public let encoding: EncryptedAudioEncoding
     public let chunkPlaintextBytes: Int
     private let handle: FileHandle
-    private let header: Data
     private let fileKey: SymmetricKey
-    private var buffer = Data()
+    private var buffer: [UInt8] = []
+    private var bufferStart = 0
+    private var aadBuffer: [UInt8]
+    private var nonceBuffer: [UInt8]
+    private var packetBuffer: [UInt8] = []
     private var chunkIndex: UInt64 = 0
     private var finished = false
 
@@ -147,8 +194,12 @@ public final class EncryptedAudioWriter {
         self.handle = handle
         self.encoding = encoding
         self.chunkPlaintextBytes = chunkPlaintextBytes
-        self.header = header
         self.fileKey = EncryptedAudio.fileKey(master: key, salt: salt, info: headerInfo)
+        self.aadBuffer = EncryptedAudio.makeAADBuffer(header: header)
+        self.nonceBuffer = EncryptedAudio.makeNonceBuffer()
+        let reservePlain = min(chunkPlaintextBytes, 262_144)
+        self.buffer.reserveCapacity(min(reservePlain * 2, 262_144))
+        self.packetBuffer.reserveCapacity(reservePlain + EncryptedAudio.tagBytes)
         try handle.write(contentsOf: header)
     }
 
@@ -160,24 +211,72 @@ public final class EncryptedAudioWriter {
             throw StoreError.invalid("Encrypted audio write is not aligned to sample size.")
         }
         guard !data.isEmpty else { return }
-        buffer.append(data)
+
+        // Fast path: when no tail bytes are waiting, seal full chunks directly from slices of `data`
+        // and copy only the final <= chunkPlaintextBytes tail into the cursor buffer.
+        if bufferStart == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            bufferStart = 0
+            var cursor = data.startIndex
+            while data.endIndex - cursor > chunkPlaintextBytes {
+                let next = cursor + chunkPlaintextBytes
+                try sealAndWrite(data[cursor..<next], isFinal: false)
+                cursor = next
+            }
+            if cursor < data.endIndex {
+                buffer.append(contentsOf: data[cursor..<data.endIndex])
+            }
+            return
+        }
+
+        buffer.append(contentsOf: data)
         // Hold at least one byte back until finish() so the final chunk always seals with isFinal = true.
-        while buffer.count > chunkPlaintextBytes {
-            let chunk = Data(buffer.prefix(chunkPlaintextBytes))
-            buffer.removeFirst(chunkPlaintextBytes)
-            let packet = try EncryptedAudio.seal(chunk, fileKey: fileKey, header: header, chunkIndex: chunkIndex, isFinal: false)
-            try handle.write(contentsOf: packet)
-            chunkIndex += 1
+        while buffer.count - bufferStart > chunkPlaintextBytes {
+            let next = bufferStart + chunkPlaintextBytes
+            try sealAndWrite(buffer[bufferStart..<next], isFinal: false)
+            bufferStart = next
+        }
+        // Compact the remaining tail (<= chunkPlaintextBytes) back to index 0 while retaining capacity.
+        if bufferStart > 0 {
+            let remaining = buffer.count - bufferStart
+            if remaining == 0 {
+                buffer.removeAll(keepingCapacity: true)
+            } else {
+                buffer.withUnsafeMutableBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    memmove(base, base.advanced(by: bufferStart), remaining)
+                }
+                buffer.removeLast(bufferStart)
+            }
+            bufferStart = 0
         }
     }
 
     public func finish() throws {
         guard !finished else { return }
         finished = true
-        guard !buffer.isEmpty else { return }
-        let packet = try EncryptedAudio.seal(buffer, fileKey: fileKey, header: header, chunkIndex: chunkIndex, isFinal: true)
+        let remaining = buffer.count - bufferStart
+        guard remaining > 0 else {
+            buffer.removeAll(keepingCapacity: false)
+            bufferStart = 0
+            return
+        }
+        try sealAndWrite(buffer[bufferStart..<buffer.count], isFinal: true)
         buffer.removeAll(keepingCapacity: false)
-        try handle.write(contentsOf: packet)
+        bufferStart = 0
+    }
+
+    private func sealAndWrite<Plaintext: DataProtocol>(_ plaintext: Plaintext, isFinal: Bool) throws {
+        try EncryptedAudio.seal(
+            plaintext,
+            fileKey: fileKey,
+            nonceBuffer: &nonceBuffer,
+            aadBuffer: &aadBuffer,
+            packetBuffer: &packetBuffer,
+            chunkIndex: chunkIndex,
+            isFinal: isFinal
+        )
+        try handle.write(contentsOf: packetBuffer)
         chunkIndex += 1
     }
 }
@@ -188,10 +287,12 @@ public final class EncryptedAudioReader {
     public let chunkPlaintextBytes: Int
     public let chunkCount: Int
     public let sampleCount: Int
-    private let header: Data
     private let fileKey: SymmetricKey
     private let lastChunkPlaintextBytes: Int
     private var handle: FileHandle?
+    private var packetBuffer: [UInt8]
+    private var aadBuffer: [UInt8]
+    private var nonceBuffer: [UInt8]
 
     public init(url: URL, key: AudioEncryptionKey, expectedEncoding: EncryptedAudioEncoding? = nil) throws {
         let opened = try FileHandle(forReadingFrom: url)
@@ -285,9 +386,19 @@ public final class EncryptedAudioReader {
         self.chunkCount = parsed.chunkCount
         self.sampleCount = parsed.sampleCount
         self.lastChunkPlaintextBytes = parsed.lastChunkPlaintextBytes
-        self.header = parsed.header
         self.fileKey = parsed.fileKey
         self.handle = opened
+        let maxPacketBytes: Int
+        if parsed.chunkCount == 0 {
+            maxPacketBytes = 0
+        } else if parsed.chunkCount == 1 {
+            maxPacketBytes = parsed.lastChunkPlaintextBytes + EncryptedAudio.tagBytes
+        } else {
+            maxPacketBytes = parsed.chunkPlaintextBytes + EncryptedAudio.tagBytes
+        }
+        self.packetBuffer = [UInt8](repeating: 0, count: maxPacketBytes)
+        self.aadBuffer = EncryptedAudio.makeAADBuffer(header: parsed.header)
+        self.nonceBuffer = EncryptedAudio.makeNonceBuffer()
 
         // Authenticate the final chunk at open so a wrong key, truncated body, or unfinished write fails immediately.
         if chunkCount > 0 {
@@ -316,16 +427,36 @@ public final class EncryptedAudioReader {
         let plainBytes = isFinal ? lastChunkPlaintextBytes : chunkPlaintextBytes
         let cipherBytes = plainBytes + EncryptedAudio.tagBytes
         let offset = UInt64(EncryptedAudio.headerBytes) + UInt64(index) * UInt64(chunkPlaintextBytes + EncryptedAudio.tagBytes)
-        try handle.seek(toOffset: offset)
-        guard let packet = try handle.read(upToCount: cipherBytes), packet.count == cipherBytes else {
-            throw StoreError.database("Encrypted audio chunk could not be read.")
-        }
+        try readExact(from: handle.fileDescriptor, count: cipherBytes, at: off_t(offset))
         return try EncryptedAudio.open(
-            packet,
+            ciphertext: packetBuffer[0..<plainBytes],
+            tag: packetBuffer[plainBytes..<cipherBytes],
             fileKey: fileKey,
-            header: header,
+            nonceBuffer: &nonceBuffer,
+            aadBuffer: &aadBuffer,
             chunkIndex: UInt64(index),
             isFinal: isFinal
         )
+    }
+
+    private func readExact(from fd: Int32, count: Int, at offset: off_t) throws {
+        var totalRead = 0
+        try packetBuffer.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress else {
+                throw StoreError.database("Encrypted audio chunk could not be read.")
+            }
+            while totalRead < count {
+                let n = pread(fd, base.advanced(by: totalRead), count - totalRead, offset + off_t(totalRead))
+                if n > 0 {
+                    totalRead += n
+                } else if n == 0 {
+                    throw StoreError.database("Encrypted audio chunk could not be read.")
+                } else if errno == EINTR {
+                    continue
+                } else {
+                    throw StoreError.database("Encrypted audio chunk could not be read.")
+                }
+            }
+        }
     }
 }

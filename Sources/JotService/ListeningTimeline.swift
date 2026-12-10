@@ -1,10 +1,17 @@
 import Foundation
 import JotCore
 import JotEngine
+import os
 
 /// The session continuous listening feeds: its id and clock, the audio not yet cut into recognition chunks, and the session's audio file for the speaker pass.
 @MainActor
 public final class ListeningTimeline: ObservableObject {
+    private final class NotificationToken: @unchecked Sendable {
+        private let observer: NSObjectProtocol
+        init(_ observer: NSObjectProtocol) { self.observer = observer }
+        deinit { NotificationCenter.default.removeObserver(observer) }
+    }
+
     @Published public private(set) var activeSessionID: String?
     private(set) var sessionID = UUID().uuidString
     /// Wall-clock start of the current ambient session; Live counts elapsed time from it.
@@ -22,12 +29,14 @@ public final class ListeningTimeline: ObservableObject {
     private static let minimumJobSamples = AudioClock.samples(seconds: 0.2)
     /// Bounds the audio queued for recognition, final chunks included. The recovery harness lowers the budget to reach it.
     var backlog = RecognitionBacklog()
-    /// Rebuilt from settings and Low Power Mode at each use, so a changed chunk length applies at the next drain.
-    private var chunkScheduler: CaptureChunkScheduler {
-        CaptureChunkScheduler(sampleRate: AudioClock.sampleRate,
-            maximumSeconds: LowPowerListening.chunkMaximumSeconds(settings.double(JotSettings.chunkMaximumSeconds), lowPower: lowPowerMode()),
-            minimumSeconds: CaptureChunkScheduler.defaultMinimumSeconds, silenceSeconds: settings.double(JotSettings.chunkSilenceSeconds))
-    }
+    /// Cached tick-path settings invalidated by `UserDefaults.didChangeNotification` and Low Power Mode changes.
+    private let settingsDirty = OSAllocatedUnfairLock(initialState: true)
+    private let defaultsObserver: NotificationToken
+    private var cachedSilenceLevel: Float = 0
+    private var cachedChunkMaximumSeconds = CaptureChunkScheduler.defaultMaximumSeconds
+    private var cachedChunkSilenceSeconds = CaptureChunkScheduler.defaultSilenceSeconds
+    private var cachedLowPower = false
+    private var cachedScheduler = CaptureChunkScheduler()
     private let settings: JotSettings
     private let library: SessionLibrary
     private let speakers: SpeakerRecognizer
@@ -56,6 +65,49 @@ public final class ListeningTimeline: ObservableObject {
         self.receivedAudio = receivedAudio; self.droppedAudio = droppedAudio
         self.recordEvent = recordEvent; self.setNotice = setNotice
         self.markDictationGap = markDictationGap
+        let dirtyFlag = settingsDirty
+        let token = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: settings.defaults,
+            queue: nil
+        ) { _ in
+            dirtyFlag.withLock { $0 = true }
+        }
+        self.defaultsObserver = NotificationToken(token)
+    }
+
+    func invalidateSettingsCache() {
+        settingsDirty.withLock { $0 = true }
+    }
+
+    private func currentTickSettings() -> (silenceLevel: Float, scheduler: CaptureChunkScheduler) {
+        let dirty = settingsDirty.withLock { flag -> Bool in
+            let wasDirty = flag
+            flag = false
+            return wasDirty
+        }
+        let lowPower = lowPowerMode()
+        if dirty {
+            cachedSilenceLevel = Float(settings.double(JotSettings.silenceLevel))
+            cachedChunkMaximumSeconds = settings.double(JotSettings.chunkMaximumSeconds)
+            cachedChunkSilenceSeconds = settings.double(JotSettings.chunkSilenceSeconds)
+            cachedLowPower = lowPower
+            cachedScheduler = CaptureChunkScheduler(
+                sampleRate: AudioClock.sampleRate,
+                maximumSeconds: LowPowerListening.chunkMaximumSeconds(cachedChunkMaximumSeconds, lowPower: lowPower),
+                minimumSeconds: CaptureChunkScheduler.defaultMinimumSeconds,
+                silenceSeconds: cachedChunkSilenceSeconds
+            )
+        } else if lowPower != cachedLowPower {
+            cachedLowPower = lowPower
+            cachedScheduler = CaptureChunkScheduler(
+                sampleRate: AudioClock.sampleRate,
+                maximumSeconds: LowPowerListening.chunkMaximumSeconds(cachedChunkMaximumSeconds, lowPower: lowPower),
+                minimumSeconds: CaptureChunkScheduler.defaultMinimumSeconds,
+                silenceSeconds: cachedChunkSilenceSeconds
+            )
+        }
+        return (cachedSilenceLevel, cachedScheduler)
     }
 
     /// Audio received but not yet cut into a recognition chunk.
@@ -63,6 +115,7 @@ public final class ListeningTimeline: ObservableObject {
 
     /// Starts a new session on the listening timeline: a fresh id and clock, an empty buffer, and an audio file for the speaker pass when it keeps audio.
     func beginSession(at start: Date, withAudio: Bool = true) {
+        invalidateSettingsCache()
         sessionID = UUID().uuidString; sessionStarted = start; ambientOffset = 0; activeSessionID = sessionID
         ambient = []; consecutiveSilentSamples = 0; heardSinceFlush = false; lastAmbientRowAt = nil
         if withAudio, settings.bool(JotDefaultsKey.keepAudioForSpeakerPass) { sessionAudio = SessionAudioFile(sessionID: sessionID) }
@@ -82,7 +135,8 @@ public final class ListeningTimeline: ObservableObject {
             markDictationGap("Some microphone audio was lost before recognition. Saved dictation remains available to retry.")
         }
         if isListening() {
-            let quiet = rms < Float(settings.double(JotSettings.silenceLevel))
+            let (silenceLevel, scheduler) = currentTickSettings()
+            let quiet = rms < silenceLevel
             // A quiet room has no sentence to deliver, so its audio waits for the hard limit instead of closing
             // a chunk every silence. Sound closes the quiet audio at once, so speech still starts a chunk of its own.
             if !quiet, !heardSinceFlush, !ambient.isEmpty { flushAmbient(final: true) }
@@ -92,10 +146,10 @@ public final class ListeningTimeline: ObservableObject {
             if !quiet { heardSinceFlush = true }
             // Enqueue every complete bounded block, retaining the tail. A silence can
             // close the tail early so sentence delivery usually beats the hard limit.
-            while ambient.count >= chunkScheduler.maximumSamples {
-                flushAmbient(sampleCount: chunkScheduler.maximumSamples)
+            while ambient.count >= scheduler.maximumSamples {
+                flushAmbient(sampleCount: scheduler.maximumSamples)
             }
-            if heardSinceFlush, chunkScheduler.shouldFlush(bufferedSamples: ambient.count,
+            if heardSinceFlush, scheduler.shouldFlush(bufferedSamples: ambient.count,
                 consecutiveSilentSamples: consecutiveSilentSamples) { flushAmbient(final: true) }
         }
     }
