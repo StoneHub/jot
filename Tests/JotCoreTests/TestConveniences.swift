@@ -10,16 +10,16 @@ extension TranscriptCleanup {
 
 extension HeardSpeech {
     static func adding(_ match: Match?, to selected: [SuggestionSource],
-                       members: (SuggestionSource) -> [Transcript] = { _ in [] }, limits: SelectionLimits = .window) -> [SuggestionSource] {
-        addition(match, to: selected, members: members, limits: limits).selected
+                       members: (SuggestionSource) -> [Transcript] = { _ in [] },
+                       maximumSources: Int = SourceSelector.maximumSources,
+                       maximumSourceBytes: Int = SourceSelector.maximumSourceBytes) -> [SuggestionSource] {
+        addition(match, to: selected, members: members, maximumSources: maximumSources, maximumSourceBytes: maximumSourceBytes).selected
     }
 }
 
 extension SuggestionContext {
     /// The request SuggestionCoordinator builds for a field, from this context's sources.
-    func input(target: SuggestionTarget, association: ContextAssociation = .explicitRecentRequest) -> SuggestionRequest {
-        var input = SuggestionRequest(target: target, sources: sources)
-        input.association = association
-        return input
+    func input(target: SuggestionTarget) -> SuggestionRequest {
+        SuggestionRequest(target: target, sources: sources)
     }
 }

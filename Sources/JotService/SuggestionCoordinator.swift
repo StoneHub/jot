@@ -223,13 +223,12 @@ final class SuggestionCoordinator {
                 // conversation tier, above the room's speech, so a busy room cannot crowd them out of the bound.
                 let target = SuggestionTarget(app: field.appName, mode: mode, purpose: Self.purpose(of: field),
                                             conversation: agentSources.first?.scope.conversation,
-                                            inputRevision: field.draft.revision, before: before, after: after,
+                                            before: before, after: after,
                                             requestedAt: ISO8601DateFormatter().string(from: now),
                                             seed: self.seed?.text, window: screen?.window)
-                var input = SuggestionRequest(target: target, sources: sources)
-                input.association = .explicitRecentRequest
-                let selection = SourceSelector.select(input, limits: .window)
-                let addition = HeardSpeech.addition(heard, to: selection.selected, members: { context?.rows(for: [$0]) ?? [] }, limits: .window)
+                let input = SuggestionRequest(target: target, sources: sources)
+                let selection = SourceSelector.select(input)
+                let addition = HeardSpeech.addition(heard, to: selection.selected, members: { context?.rows(for: [$0]) ?? [] })
                 let selected = addition.selected
                 let usage = SuggestionHistoryEntry.usage(selected: selected, excluded: selection.excluded)
                 self.updateReceipt { $0.record(usage, addition: addition) }

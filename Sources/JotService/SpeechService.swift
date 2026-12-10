@@ -199,8 +199,6 @@ public final class SpeechService: ObservableObject {
     private var stagedNoticeCode: ControlNotice?
     /// Shows `text` as the notice and `code` as what it is about.
     func post(_ code: ControlNotice, _ text: String) { stagedNoticeCode = code; notice = text }
-    @Published public var modelUpdates = ModelUpdate.defaults
-    @Published public var checkingModels = false
     @Published public var micPermission = AVCaptureDevice.authorizationStatus(for: .audio)
     @Published public var accessibilityGranted = DictationInput.accessibilityGranted
     /// macOS's own Fn/Globe action, which also fires on every Fn hold unless it is Do Nothing.
@@ -243,7 +241,6 @@ public final class SpeechService: ObservableObject {
         vocabulary = updated
     }
 
-    var modelCheck: Task<Void, Never>?
     public let resourceReadout = ResourceReadout()
     public var resources: ResourceSnapshot { resourceReadout.snapshot }
     #if DEBUG
@@ -386,8 +383,6 @@ public final class SpeechService: ObservableObject {
             await speakers.migrateTuningAudio()
             // Whether or not keepTuningAudio is on now: turning it off deletes nothing, so kept files age out here.
             await speakers.pruneTuningAudio()
-            if let data = UserDefaults.standard.data(forKey: JotDefaultsKey.modelUpdateChecks),
-               let saved = try? JSONDecoder().decode([ModelUpdate].self, from: data) { modelUpdates = ModelUpdate.restoring(saved) }
             meetingTitle = updateHandoff.takeMeetingTitle()
             if UserDefaults.standard.bool(forKey: JotDefaultsKey.modelsPrepared) {
                 // The models load at launch either way, so Resume is immediate; a launch left paused only leaves the microphone off.
@@ -933,7 +928,7 @@ public final class SpeechService: ObservableObject {
         cleanup.shutdown(); usageReporter.stop()
         if ambientEnabled { recordEvent(.stopped, "Application quit; capture ended.") }
         inputChange?.cancel(); updateHandoff.cancelRecovery()
-        modelCheck?.cancel(); preparation?.cancel(); transcriber.cancel(); diagnostic?.cancel(); pausing?.cancel(); unloading?.cancel(); pausedHold.cancelStart()
+        preparation?.cancel(); transcriber.cancel(); diagnostic?.cancel(); pausing?.cancel(); unloading?.cancel(); pausedHold.cancelStart()
         suggestions.dismiss(action: .serviceStopped)
         typoFix.stop()
         timer?.invalidate(); dictation.releaseFieldEffects(); input.disable(); capture.stop(); updateKeepAwakeAssertion(); server?.stop()

@@ -119,45 +119,32 @@ struct AppUpdateCard: View {
     }
 }
 
-/// App releases and published model revisions are independent checks. Model revisions are checked only by a button;
-/// app releases also once a day while General → Privacy → Check for updates daily is on.
+/// App releases are checked on demand and, while General → Privacy → Check for updates daily is on, once a day.
 struct ModelsUpdatesView: View {
     @ObservedObject var service: SpeechService
     @ObservedObject var updater: AppUpdater
 
     var body: some View {
-        GeometryReader { geometry in
-            let count = min(3, max(1, Int((geometry.size.width + 16) / 286)))
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    AppUpdateRow(updater: updater, service: service)
-                    localModels
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: count),
-                              alignment: .leading, spacing: 16) {
-                        ForEach(service.modelUpdates) { model in PublishedModelCard(model: model) }
-                    }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .firstTextBaseline, spacing: 16) { modelScope; Spacer(minLength: 8); fluidAudioLink.fixedSize() }
-                        VStack(alignment: .leading, spacing: 10) { modelScope; fluidAudioLink }
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
-            }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                AppUpdateRow(updater: updater, service: service)
+                localModels
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
         }
     }
 
     private var localModels: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: 16) { modelIdentity.fixedSize(horizontal: true, vertical: false); Spacer(minLength: 8); checkModels.fixedSize() }
-            VStack(alignment: .leading, spacing: 12) { modelIdentity; checkModels }
+        JotCard {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 16) { modelIdentity; Spacer(minLength: 8); fluidAudioLink.fixedSize() }
+                VStack(alignment: .leading, spacing: 12) { modelIdentity; fluidAudioLink }
+            }
         }
     }
 
     private var modelIdentity: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 7) {
-                Label("Speech models", systemImage: "square.stack.3d.up").font(.headline)
-                InfoButton(title: "Model updates", detail: "Checks published repository revisions only when you ask. Checking does not replace the local model cache.")
-            }
+            Label("Speech models", systemImage: "square.stack.3d.up").font(.headline)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { readiness; cacheSize }
                 VStack(alignment: .leading, spacing: 6) { readiness; cacheSize }
@@ -186,99 +173,9 @@ struct ModelsUpdatesView: View {
             .font(.caption).foregroundStyle(.secondary)
     }
 
-    private var checkModels: some View {
-        Button(service.checkingModels ? "Checking…" : "Check model updates") { service.checkModelUpdates() }
-            .disabled(service.checkingModels).modifier(GlassButton())
-            .accessibilityIdentifier("model-check-updates")
-    }
-
-    private var modelScope: some View {
-        Text("Published revisions describe the model repositories. The installed cache has no recorded revision; review releases before updating.")
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-    }
-
     private var fluidAudioLink: some View {
         Link("FluidAudio releases", destination: URL(string: "https://github.com/FluidInference/FluidAudio/releases")!)
             .font(.caption)
-    }
-}
-
-private struct PublishedModelCard: View {
-    let model: ModelUpdate
-    private var name: String { model.name.components(separatedBy: " · ").first ?? model.name }
-    private var role: String {
-        if model.repository.contains("parakeet") { return "Speech to text" }
-        if model.repository.contains("sortformer") { return "Speaker turns" }
-        if model.repository.contains("silero") { return "Speech detection" }
-        return "Speech model"
-    }
-    private var symbol: String {
-        if model.repository.contains("parakeet") { return "waveform" }
-        if model.repository.contains("sortformer") { return "person.2" }
-        return "ear"
-    }
-    private var purpose: String {
-        if model.repository.contains("parakeet") { return "Turns speech into words for dictation and listening." }
-        if model.repository.contains("sortformer") { return "Separates who is speaking during a session." }
-        if model.repository.contains("silero") { return "Detects when speech starts and stops." }
-        return "Supports Jot’s local speech processing."
-    }
-    private var badge: String {
-        if model.error != nil { return "Check failed" }
-        if model.revision == nil { return "Not checked" }
-        return model.changedSinceLastCheck ? "Changed since last check" : "Published revision"
-    }
-
-    var body: some View {
-        JotCard {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 10) {
-                    Image(systemName: symbol).font(.title3).foregroundStyle(.tint)
-                        .frame(width: 38, height: 38)
-                        .modifier(AccentFill(strength: JotTheme.Tint.wash, shape: RoundedRectangle(cornerRadius: JotTheme.Radius.icon)))
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(name).font(.headline)
-                        Text(role).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Text(purpose).font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                ModelsStatusBadge(title: badge, symbol: model.error != nil ? "exclamationmark.circle" : model.changedSinceLastCheck ? "arrow.triangle.2.circlepath" : "circle",
-                                  warning: model.error != nil || model.changedSinceLastCheck)
-                VStack(alignment: .leading, spacing: 7) {
-                    metadata(model.error != nil ? "Last published revision" : "Revision", value: model.revision.map { String($0.prefix(8)) } ?? "—", monospaced: true)
-                    if let published = model.publishedAt { metadata("Published", value: String(published.prefix(10))) }
-                    if let checked = model.checkedAt {
-                        metadata(model.error != nil ? "Last successful check" : "Checked", value: checked.formatted(date: .abbreviated, time: .shortened))
-                    } else {
-                        Text("No successful check yet").font(.caption).foregroundStyle(.tertiary)
-                    }
-                }
-                if let error = model.error {
-                    Text(error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Link("View releases", destination: model.releasesURL).font(.callout)
-                    .accessibilityLabel("View \(name) releases")
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("model-card-\(model.repository)")
-    }
-
-    private func metadata(_ title: String, value: String, monospaced: Bool = false) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(title).foregroundStyle(.tertiary).fixedSize()
-                Spacer(minLength: 4)
-                Text(value).foregroundStyle(.secondary).monospacedDigit().fixedSize()
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).foregroundStyle(.tertiary)
-                Text(value).foregroundStyle(.secondary).monospacedDigit()
-            }
-        }.font(monospaced ? .caption.monospaced() : .caption)
     }
 }
 

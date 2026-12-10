@@ -83,8 +83,7 @@ final class SuggestionHistoryTests: XCTestCase {
                                                selected: [.init(kind: .screenText, count: 13, bytes: 6_001)])
         do { try await history.save(oversized); XCTFail("unbounded counts persisted") } catch { }
         let source = SuggestionSource(id: "secret-id", kind: HeardSpeech.kind, role: "unknown", origin: "jot",
-                            scope: .init(conversation: privateText), timestamp: "2026-09-27T00:00:00Z",
-                            revision: 1, status: .current, text: privateText)
+                            scope: .init(conversation: privateText), timestamp: "2026-09-27T00:00:00Z", text: privateText)
         let usage = SuggestionHistoryEntry.usage(selected: [source], excluded: [])
         XCTAssertEqual(usage.selected, [.init(kind: .heardSpeech, count: 1, bytes: privateText.utf8.count)])
         let safe = SuggestionHistoryEntry(id: UUID(), revision: 0, startedAt: Date(),
@@ -113,8 +112,7 @@ final class SuggestionHistoryTests: XCTestCase {
     func testSelectedSourceUsageCountsActualUTF8BytesWithoutRetainingText() {
         let secret = "secret 🧪"
         let source = SuggestionSource(id: "one", kind: "agent-message", role: "user", origin: "codex",
-                            scope: .init(conversation: "private-id"), timestamp: "2026-09-27T00:00:00Z",
-                            revision: 1, status: .current, text: secret)
+                            scope: .init(conversation: "private-id"), timestamp: "2026-09-27T00:00:00Z", text: secret)
         let selection = SourceSelection(selected: [source], excluded: [.init(id: "other", reason: .otherConversation)])
         let usage = SuggestionHistoryEntry.usage(selection)
         XCTAssertEqual(usage.selected, [.init(kind: .agentMessage, count: 1, bytes: secret.utf8.count)])

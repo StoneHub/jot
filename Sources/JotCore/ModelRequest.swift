@@ -8,7 +8,4 @@ public struct ModelRequest: Equatable, Sendable {
     public let instructions: String
     public let prompt: String
     public let maximumResponseTokens: Int
-
-    /// SHA-256 of the instructions, a blank line and the prompt.
-    public var sha256: String { ContentHash.sha256(instructions + "\n\n" + prompt) }
 }

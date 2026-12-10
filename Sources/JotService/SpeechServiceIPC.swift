@@ -114,7 +114,6 @@ extension SpeechService {
         case .usageReset: try await library.resetUsage(); result = ["reset": true]
         case .modelsPrepare: result = ["state": modelState.rawValue, "downloadBytes": prepareFromCommand()]
         case .modelsUnload: unloadModels(); result = try await status()
-        case .modelsCheck: checkModelUpdates(); if let modelCheck { await modelCheck.value }; result = try object(modelUpdates)
         case .speechDiagnostics:
             samplePerformance(); result = try object(diagnostics.report)
         case .speechStart: try await startAmbient(); result = try await status()

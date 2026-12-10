@@ -1,4 +1,5 @@
 import Foundation
+import JotCore
 
 /// One settings variant for `jot lab`: a name and the transcription settings it changes from the app's current values.
 /// Variants that differ only in grouping settings share one recognition run; the rest each run recognition again.

@@ -221,18 +221,10 @@ struct ServiceGuidanceChecks {
         print("PASS: real window minimize/restore, panel open/close, and meter teardown control resource sampling.")
     }
 
-    /// Model metadata and update states are invented; no release checks or downloads run.
+    /// Update states are invented; no release checks or downloads run.
     @MainActor static func checkModels(_ service: SpeechService) async throws {
         let baseline = ProcessInfo.processInfo.environment["JOT_MODELS_BASELINE"] == "1"
         let delegate = JotDelegate()
-        var models = ModelUpdate.defaults
-        for index in models.indices {
-            models[index].revision = String(repeating: String(index + 1), count: 40)
-            models[index].publishedAt = "2026-10-01T12:00:00Z"
-            models[index].checkedAt = Date(timeIntervalSince1970: 1_791_072_000)
-        }
-        models[1].changedSinceLastCheck = true
-        service.modelUpdates = models
         let releaseJSON = #"{"tag_name":"v9.9.9","html_url":"https://example.com/release","body":"Synthetic release notes.","assets":[{"name":"Jot-9.9.9.zip","browser_download_url":"https://example.com/Jot-9.9.9.zip","size":12345}],"draft":false}"#
         let release = try ReleaseInfo.latest(from: Data(releaseJSON.utf8)) { "Jot-\($0).zip" }
         for width in [1440.0, 1040.0, 720.0, 520.0] {
@@ -248,24 +240,7 @@ struct ServiceGuidanceChecks {
             try snapshot(host, name: "models-\(Int(width))-top")
             if !baseline {
                 try await reveal("app-check-updates", in: host, window: window)
-                try await reveal("model-check-updates", in: host, window: window)
-                for model in models {
-                    try await reveal("model-card-\(model.repository)", in: host, window: window)
-                }
                 try snapshot(host, name: "models-\(Int(width))-cards")
-                if width == 520 {
-                    service.checkingModels = true
-                    await settle(window)
-                    precondition(find("model-check-updates", in: host)?.isAccessibilityEnabled() == false,
-                                 "Model check stays disabled during an in-flight check")
-                    try snapshot(host, name: "models-520-checking")
-                    service.checkingModels = false
-                    service.modelUpdates = ModelUpdate.defaults
-                    service.modelUpdates[0].error = "The server could not be reached. Check your connection and try again."
-                    await settle(window)
-                    try await reveal("model-card-\(models[0].repository)", in: host, window: window)
-                    try snapshot(host, name: "models-520-error-notchecked")
-                }
             }
             window.orderOut(nil)
         }

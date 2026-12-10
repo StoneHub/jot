@@ -1,4 +1,5 @@
 import Foundation
+import JotCore
 
 /// How well a transcript's speakers match the speakers its captions name, word by word. Speaker ids are arbitrary, so each
 /// transcript speaker is paired with at most one caption speaker, the pairing that gets the most words right. A voice split

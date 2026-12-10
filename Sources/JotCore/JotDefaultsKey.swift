@@ -26,7 +26,6 @@ public enum JotDefaultsKey {
     public static let selectedInputUID = "selectedInputUID"
     public static let selectedInputName = "selectedInputName"
     public static let transcriptionTuning = "transcriptionTuning"
-    public static let modelUpdateChecks = "modelUpdateChecks"
     public static let modelsPrepared = "modelsPrepared"
     public static let servicePaused = "servicePaused"
     public static let historyTextView = "historyTextView"

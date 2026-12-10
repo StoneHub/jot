@@ -45,7 +45,7 @@ public enum HeardSpeech {
         return Match(rows: best.rows, source: SuggestionSource(
             id: "heard", kind: kind, role: "unknown", speaker: oneSpeaker ? first.speakerLabel : nil, origin: "jot",
             scope: SuggestionSource.Scope(session: first.sessionID), timestamp: ISO8601DateFormatter().string(from: start(first)),
-            revision: Int(ContentHash.sha256(best.text).prefix(12), radix: 16) ?? 1, status: .current, text: best.text))
+            text: best.text))
     }
 
     public struct Addition: Sendable {
@@ -58,19 +58,21 @@ public enum HeardSpeech {
 
     /// The final prompt inputs and the two reasons an earlier selected speech source stopped being used.
     public static func addition(_ match: Match?, to selected: [SuggestionSource],
-                                members: (SuggestionSource) -> [Transcript] = { _ in [] }, limits: SelectionLimits = .window) -> Addition {
+                                members: (SuggestionSource) -> [Transcript] = { _ in [] },
+                                maximumSources: Int = SourceSelector.maximumSources,
+                                maximumSourceBytes: Int = SourceSelector.maximumSourceBytes) -> Addition {
         guard let match else { return Addition(selected: selected, duplicateSpeechCount: 0, overLimitSpeechCount: 0) }
         let ids = Set(match.rows.map(\.id))
         var sources = selected.filter { source in
             !ids.contains(source.id) && members(source).allSatisfy { !ids.contains($0.id) }
         }
         let duplicateCount = selected.count - sources.count
-        guard match.source.text.utf8.count <= limits.maximumSourceBytes else {
+        guard match.source.text.utf8.count <= maximumSourceBytes else {
             return Addition(selected: selected, duplicateSpeechCount: 0, overLimitSpeechCount: 0)
         }
         var evictedCount = 0
-        while sources.count + 1 > limits.maximumSources ||
-              sources.reduce(match.source.text.utf8.count, { $0 + $1.text.utf8.count }) > limits.maximumSourceBytes {
+        while sources.count + 1 > maximumSources ||
+              sources.reduce(match.source.text.utf8.count, { $0 + $1.text.utf8.count }) > maximumSourceBytes {
             guard let oldestSpeech = sources.firstIndex(where: { $0.kind == "meeting-transcript" || $0.kind == "dictation" }) else {
                 return Addition(selected: selected, duplicateSpeechCount: 0, overLimitSpeechCount: 0)
             }

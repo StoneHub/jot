@@ -87,8 +87,7 @@ final class SuggestionDraftTests: XCTestCase {
         let screen = ScreenContext.source("Rowan: can anyone help me move a couch saturday?", at: Date(timeIntervalSince1970: 0))
         XCTAssertEqual(screen.kind, "screen-text"); XCTAssertEqual(screen.role, "unknown")
         let target = SuggestionTarget(app: "Slack", mode: .reply, purpose: "text-entry", before: "", after: "", requestedAt: "now")
-        var input = SuggestionRequest(target: target, sources: [screen])
-        input.association = .explicitRecentRequest
+        let input = SuggestionRequest(target: target, sources: [screen])
         let selection = SourceSelector.select(input)
         XCTAssertEqual(selection.selected, [screen])
         let prompt = SuggestionPrompt.request(for: input, sources: selection.selected).prompt
@@ -178,7 +177,7 @@ final class SuggestionDraftTests: XCTestCase {
     func testAttributionNamesWhoseWordsWereUsed() {
         let screen = ScreenContext.source("x", at: Date())
         let dictation = SuggestionSource(id: "d", kind: "dictation", role: "user", origin: "jot", scope: .init(), timestamp: "t",
-                               revision: 1, status: .current, text: "y")
+                               text: "y")
         let whole = SuggestionPlan.draft(SuggestionSeed(text: "a", location: 0, length: 1, isSelection: false))
         let selected = SuggestionPlan.draft(SuggestionSeed(text: "a", location: 0, length: 1, isSelection: true))
         XCTAssertEqual(SuggestionAttribution.line(plan: whole, selected: [screen], sessionTitle: nil), "Your notes + text on screen")
@@ -202,7 +201,7 @@ final class SuggestionDraftTests: XCTestCase {
         // Five seconds apart, so each phrase is its own turn.
         let speech = SuggestionContext(rows: (0..<14).map { row("m\($0)", "ambient", at: Double($0) * 5) }, sessionTitle: nil)
         let target = SuggestionTarget(app: "Slack", mode: .reply, purpose: "text-entry", before: "", after: "", requestedAt: "now")
-        let selected = SourceSelector.select(speech.input(target: target), limits: .window).selected
+        let selected = SourceSelector.select(speech.input(target: target)).selected
         XCTAssertEqual(selected.count, 12)
         XCTAssertEqual(selected.first?.id, "m2", "The newest phrases are kept when the bound forces a choice")
     }

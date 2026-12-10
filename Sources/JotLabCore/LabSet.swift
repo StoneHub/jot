@@ -1,4 +1,5 @@
 import Foundation
+import JotCore
 
 /// A fixed set of recordings `jot lab --set` scores together: a folder holding `set.json`, the audio files and their
 /// captions. The folder stays outside any git repository, because the recordings and their captions are private; the

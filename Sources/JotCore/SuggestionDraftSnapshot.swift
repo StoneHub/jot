@@ -24,10 +24,6 @@ public struct SuggestionDraftSnapshot: Equatable, Sendable {
     }
     public var before: String { (value as NSString).substring(to: location) }
     public var after: String { (value as NSString).substring(from: location + length) }
-    public var revision: Int {
-        // Full value and selection are still compared at acceptance; this number is only the model's revision label.
-        Int(ContentHash.sha256("\(location):\(length):" + value).prefix(12), radix: 16) ?? 0
-    }
     public var selectedText: String { (value as NSString).substring(with: NSRange(location: location, length: length)) }
     /// Rich editors leave zero-width and non-breaking spaces in an empty field; none of them is a seed.
     public var isBlank: Bool { SuggestionSeed.isBlank(value) }

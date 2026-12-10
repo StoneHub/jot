@@ -26,7 +26,7 @@ def digest(path):
 
 
 # Executables copied into Contents/Helpers by the app target's postbuild script.
-HELPERS = ('jot', 'jot-lab')
+HELPERS = ('jot',)
 
 
 def product_info(source):

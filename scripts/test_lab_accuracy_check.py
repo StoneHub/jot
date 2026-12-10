@@ -65,7 +65,7 @@ class GateTests(unittest.TestCase):
         if command[:2] == ['git', 'checkout']:
             return ''
         if command[:3] == ['git', 'cat-file', '-e']:
-            self.assertEqual(command[3], f'{BASE}:{gate.SET_SUPPORT}')
+            self.assertIn(command[3], {f'{BASE}:{path}' for path in gate.SET_SUPPORT})
             if self.baseline_scores_sets:
                 return ''
             raise subprocess.CalledProcessError(1, command)

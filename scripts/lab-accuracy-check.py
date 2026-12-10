@@ -24,7 +24,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 DERIVED = 'build/DerivedData.noindex'
-SET_SUPPORT = 'Sources/JotCore/LabSet.swift'       # present in every commit whose jot-lab accepts --set
+SET_SUPPORT = ('Sources/JotLabCore/LabSet.swift', 'Sources/JotCore/LabSet.swift')  # present in every commit whose jot-lab accepts --set
 NO_BASELINE = 3
 
 
@@ -47,11 +47,13 @@ def main_root(cwd):
 
 def can_score_sets(sha, cwd):
     """Whether `jot-lab` at `sha` accepts `--set`; before that the baseline cannot be scored."""
-    try:
-        git('cat-file', '-e', f'{sha}:{SET_SUPPORT}', cwd=cwd)
-    except subprocess.CalledProcessError:
-        return False
-    return True
+    for path in SET_SUPPORT:
+        try:
+            git('cat-file', '-e', f'{sha}:{path}', cwd=cwd)
+            return True
+        except subprocess.CalledProcessError:
+            continue
+    return False
 
 
 def set_fingerprint(folder):

@@ -16,7 +16,6 @@ public enum LocalMethod: String, CaseIterable, Sendable {
     case usageReset = "usage.reset"
     case modelsPrepare = "models.prepare"
     case modelsUnload = "models.unload"
-    case modelsCheck = "models.check"
     case sessionsTitle = "sessions.title"
     case sessionsNotes = "sessions.notes"
     case settingsGet = "settings.get"

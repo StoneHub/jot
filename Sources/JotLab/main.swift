@@ -1,5 +1,6 @@
 import Foundation
 import JotCore
+import JotLabCore
 
 /// `jot-lab <audio> --variants <file> --out <dir> [--captions <file>]`, or `jot-lab --set <folder> --out <dir> [--variants <file>]`,
 /// launched by `jot lab`.

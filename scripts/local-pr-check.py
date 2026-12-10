@@ -23,7 +23,7 @@ STATUS_CONTEXT = 'jot/local-macos-validation'
 # Every posted check also reports its gate verdict here. Manual attestations are not merge gates, so this
 # context never claims them; STATUS_CONTEXT stays the stricter, attested one.
 GATE_STATUS_CONTEXT = 'jot/local-pr-check'
-SWIFT_TRIGGERS = ('Sources/JotCore/', 'Sources/JotEngine/', 'Sources/JotCLI/',
+SWIFT_TRIGGERS = ('Sources/JotCore/', 'Sources/JotLabCore/', 'Sources/JotEngine/', 'Sources/JotCLI/',
                   'Tests/', 'Package.swift', 'Package.resolved')
 APP_TRIGGERS = ('Sources/', 'Resources/', 'project.yml', 'Jot.xcodeproj/', 'Package.swift', 'Package.resolved',
                 'LICENSE', 'scripts/build-install.py', 'scripts/signing.py')
@@ -32,13 +32,11 @@ RECOVERY_TRIGGERS = ('Sources/JotCore/', 'Sources/JotEngine/', 'Sources/JotServi
                      'scripts/check-store-responsiveness.swift', 'scripts/check-shortcut-input.swift', 'project.yml',
                      'Package.swift', 'Package.resolved')
 # Recognition, speakers and cleanup: a change here needs the lab accuracy comparison against the base (#222).
-ACCURACY_TRIGGERS = ('Sources/JotEngine/', 'Sources/JotLab/', 'Sources/JotService/Transcriber.swift', 'Sources/JotService/LiveCleanup.swift',
+ACCURACY_TRIGGERS = ('Sources/JotEngine/', 'Sources/JotLab/', 'Sources/JotLabCore/', 'Sources/JotService/Transcriber.swift', 'Sources/JotService/LiveCleanup.swift',
                      'Sources/JotService/SpeakerRecognizer.swift', 'Sources/JotCore/PhraseCleanup.swift', 'Sources/JotCore/TranscriptGrouping.swift',
                      'Sources/JotCore/TranscriptionTuning.swift', 'Sources/JotCore/TuningPreset.swift', 'Sources/JotCore/SpeakerPassRelabel.swift',
                      'Sources/JotCore/SpeakerAssignment.swift', 'Sources/JotCore/SpeakerModelFeed.swift', 'Sources/JotCore/CaptureChunkScheduler.swift',
-                     'Sources/JotCore/NoiseFillers.swift', 'Sources/JotCore/WordErrorRate.swift', 'Sources/JotCore/LabScore.swift',
-                     'Sources/JotCore/LabSpeakerScore.swift', 'Sources/JotCore/LabRows.swift', 'Sources/JotCore/LabCaptions.swift',
-                     'Sources/JotCore/LabSet.swift', 'Package.resolved')
+                     'Sources/JotCore/NoiseFillers.swift', 'Package.resolved')
 # These presentation files do not own capture, persistence or delivery. New/unknown app files stay conservative.
 PRESENTATION_FILES = {f'Sources/Jot/{name}.swift' for name in (
     'ActivityLiveImpact', 'ActivityView', 'GlassStyles', 'InfoButton', 'LiveTranscriptText', 'LiveView', 'ModelsUpdatesView',
@@ -59,7 +57,7 @@ TOOL_TESTS = {
     'scripts/lab-accuracy-check.py': ('test_lab_accuracy_check.py',),
     'scripts/make-lab-set.py': ('test_make_lab_set.py',),
     'Sources/JotLab/main.swift': ('test_lab_output_paths.py', 'test_lab_signal_cleanup.py'),
-    'Sources/JotCore/LabError.swift': ('test_lab_output_paths.py',),
+    'Sources/JotLabCore/LabError.swift': ('test_lab_output_paths.py',),
 }
 NOT_COVERED = ('interactive UI, Accessibility and physical Fn behavior',
                'installed-app, updater and live capture behavior',
