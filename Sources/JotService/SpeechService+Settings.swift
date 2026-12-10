@@ -20,10 +20,6 @@ extension SpeechService {
             updateSuggestionMonitoring()
         case JotDefaultsKey.suggestionScreenContext, JotDefaultsKey.suggestionHeardMatches, JotDefaultsKey.suggestionWindowMinutes:
             suggestions.dismiss(action: .settingsChanged)
-        case JotDefaultsKey.suggestionWindowImage:
-            // The one place Screen Recording is asked for: turning the image on, never a request.
-            if suggestionWindowImage && !WindowImageCapture.permitted { WindowImageCapture.requestPermission() }
-            suggestions.dismiss(action: .settingsChanged)
         case JotDefaultsKey.highlightTargetField:
             if !highlightTargetField { dictation.hideHighlight() }
         case JotDefaultsKey.muteSpeakersDuringDictation:
@@ -67,14 +63,6 @@ extension SpeechService {
         get { settings.bool(JotDefaultsKey.suggestionScreenContext) }
         set { save(JotDefaultsKey.suggestionScreenContext, newValue) }
     }
-    /// Add one image of the window around the field to a request. Local, in memory for that request, never stored.
-    public var suggestionWindowImage: Bool {
-        get { settings.bool(JotDefaultsKey.suggestionWindowImage) }
-        set { save(JotDefaultsKey.suggestionWindowImage, newValue) }
-    }
-    /// The model is ready and takes images: Apple Intelligence on macOS 27 or later with a model that has vision.
-    /// A custom model never receives the image.
-    public var windowImageSupported: Bool { !settings.bool(JotSettings.customModelForSuggestions) && AppleFMGeneration.acceptsImages }
 
     /// Whether a feature's model can run: Apple Intelligence, as the dependencies report it, or the custom model.
     func modelAvailability(_ feature: ChosenModel.Feature) -> CleanupAvailability {

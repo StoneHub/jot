@@ -2,7 +2,7 @@ import AppKit
 import ApplicationServices
 import JotCore
 
-/// Delivering text into the captured field: the accessibility write first, then typed or pasted text, each checked
+/// Delivering text into the captured field: the accessibility write first, then typed text, each checked
 /// against a fresh read of the field before and after.
 extension DictationInput {
     private static let pasteEventMarker: Int64 = 0x50534F524348
@@ -54,7 +54,7 @@ extension DictationInput {
                     return delivery(target, path: path, outcome: "ambiguous_ax_write_no_retry", verified: false)
                 }
             }
-            path = "clipboard_hid"
+            path = "unicode_hid"
             // Use a fresh snapshot; do not overwrite a user's edit made while AX settled.
             try await validateTransaction(target, generation: generation)
             if let expected, !(await suggestionFieldIsCurrent(expected)) { throw InputError.targetChanged }
@@ -70,8 +70,6 @@ extension DictationInput {
                     return delivery(target, path: "accessibility", outcome: "ambiguous_ax_write_no_retry", verified: false)
                 }
             }
-            // Prefer direct text events. Clipboard fallback is safe only if no direct events were sent.
-            path = "unicode_hid"
             try await typeUnicode(text, into: target, generation: generation)
             // Electron editors such as VS Code take typed text in turns and update their Accessibility value after it, so
             // an early read can hold part of the text: a changed value is final only once two reads in a row agree.
@@ -142,7 +140,7 @@ extension DictationInput {
     /// Timeout for each read-back on its worker, in seconds.
     nonisolated static let snapshotReadTimeout: Float = 0.1
 
-    /// Waits after typed or pasted text before each read-back, 750 ms in all.
+    /// Waits after typed text before each read-back, 750 ms in all.
     static let readbackDelays: [Duration] = [.milliseconds(70), .milliseconds(130), .milliseconds(250), .milliseconds(300)]
 
     /// Before and after every step of a delivery: still this press's field, still focused. A busy app gets a moment to
@@ -166,54 +164,5 @@ extension DictationInput {
             try KeyboardTextEvents.make(text, marker: marker)
         }.value
         try await events.dispatch { try await self.validateTransaction(target, generation: generation) }
-    }
-
-    private func paste(_ text: String, into target: Target) throws {
-        clipboardRestore?()
-        clipboardRestore = nil
-        pasteGeneration += 1
-        let generation = pasteGeneration
-        let clipboard = NSPasteboard.general
-        let originalChangeCount = clipboard.changeCount
-        let saved = try ClipboardInsertion.snapshot(clipboard)
-        guard let source = CGEventSource(stateID: .privateState),
-              let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else {
-            throw InputError.pasteUnavailable
-        }
-        down.flags = .maskCommand
-        up.flags = .maskCommand
-        down.setIntegerValueField(.eventSourceUserData, value: Self.pasteEventMarker)
-        up.setIntegerValueField(.eventSourceUserData, value: Self.pasteEventMarker)
-        try validateCurrent(target)
-        guard clipboard.changeCount == originalChangeCount else { throw ClipboardInsertion.Failure.unavailable }
-        clipboard.clearContents()
-        let wroteText = clipboard.setString(text, forType: .string)
-        let ownedChangeCount = clipboard.changeCount
-        let restore = {
-            // Never overwrite something the user or another app copied after this paste.
-            guard clipboard.changeCount == ownedChangeCount else { return }
-            clipboard.clearContents()
-            let items = saved.map { values in
-                let item = NSPasteboardItem()
-                for (type, data) in values { item.setData(data, forType: type) }
-                return item
-            }
-            if !items.isEmpty { clipboard.writeObjects(items) }
-        }
-        guard wroteText else { restore(); throw ClipboardInsertion.Failure.unavailable }
-        do { try validateCurrent(target) }
-        catch { restore(); throw error }
-        // Electron apps can ignore PID-directed keyboard events. Normal HID routing
-        // reaches the currently focused editor, which was checked immediately above.
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
-        clipboardRestore = restore
-        // macOS has no paste-consumed acknowledgement. Allow the target to consume all
-        // clipboard types before restoring, without blocking the microphone/UI thread.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            restore()
-            if self?.pasteGeneration == generation { self?.clipboardRestore = nil }
-        }
     }
 }

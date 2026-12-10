@@ -3,7 +3,7 @@ import AVFoundation
 import Foundation
 import JotCore
 
-/// Microphone, Accessibility and Screen Recording: asking for them, the banner naming what is off, and the settings panes.
+/// Microphone and Accessibility: asking for them, the banner naming what is off, and the settings panes.
 /// `refreshPermissions` and `refreshCapabilities` stay in the class, since they write its own published state.
 extension SpeechService {
     func requestMic() async -> Bool {
@@ -63,8 +63,6 @@ extension SpeechService {
         if !input.accessibilityPrompted { input.requestAccessibility(); return }
         openSettings("Privacy_Accessibility")
     }
-
-    public func openScreenRecordingSettings() { openSettings("Privacy_ScreenCapture") }
 
     /// What also happens when the Fn dictation shortcut is pressed; nil for another shortcut or when macOS does nothing.
     public var fnShortcutConflict: String? { shortcut.keyCode == nil ? fnKeyUsage?.conflict : nil }

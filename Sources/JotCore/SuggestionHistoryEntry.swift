@@ -148,7 +148,7 @@ public struct SuggestionHistoryEntry: Codable, Sendable, Equatable {
         self.plan = plan; self.mode = mode; self.beforeEndsSentence = beforeEndsSentence
         self.draftCharacters = draftCharacters; self.selectionCharacters = selectionCharacters
         self.selected = selected; self.excluded = excluded; self.agentInput = agentInput
-        self.templateID = windowImage == .attached ? SuggestionPrompt.windowImageTemplateID : SuggestionPrompt.templateID
+        self.templateID = SuggestionPrompt.templateID
         self.deadlineMilliseconds = deadlineMilliseconds
         self.generationMilliseconds = generationMilliseconds
         self.previewMilliseconds = previewMilliseconds

@@ -149,8 +149,6 @@ public final class DictationInput {
     var dictationOwnsTarget: Bool { recording || target != nil || targetAcquisition != nil }
     /// Stays true through focus-error completion until the physical gesture ends.
     private var gestureAccepted = false
-    var clipboardRestore: (() -> Void)?
-    var pasteGeneration = 0
     private(set) var targetGeneration = 0
     private(set) var targetAcquisition: Task<AccessibilityElement, Error>? {
         didSet { if (oldValue != nil) != (targetAcquisition != nil) { refreshShortcutState() } }
@@ -178,7 +176,6 @@ public final class DictationInput {
         if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
         if let mouseUpMonitor { NSEvent.removeMonitor(mouseUpMonitor) }
         if let mouseDownMonitor { NSEvent.removeMonitor(mouseDownMonitor) }
-        clipboardRestore?()
     }
 
     static var accessibilityGranted: Bool { AXIsProcessTrusted() }
@@ -252,8 +249,6 @@ public final class DictationInput {
         gestureAccepted = false
         clearTarget()
         if recording { recording = false; onStop(ProcessInfo.processInfo.systemUptime) }
-        clipboardRestore?()
-        clipboardRestore = nil
     }
 
     /// May also be used by a separate explicit dictation command.

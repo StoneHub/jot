@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 #if canImport(FoundationModels)
 import FoundationModels
@@ -15,21 +14,10 @@ public enum OnDeviceAvailability: String, Sendable, Equatable {
     case unavailable = "unavailable"
 }
 
-/// Whether the on-device model takes an image with the prompt. Only meaningful once the model is available.
-public enum OnDeviceImageSupport: String, Sendable, Equatable {
-    case supported = "supported"
-    case requiresNewerOS = "image_requires_macos_27"
-    case visionUnsupported = "vision_unsupported"
-}
-
 /// What an on-device request can throw besides `CancellationError`. Model error text never leaves this type.
 public enum OnDeviceModelError: Error, Sendable, Equatable {
     case unavailable(OnDeviceAvailability)
     case generationFailed
-    /// The model runs but can't take an image here. Text requests still work.
-    case imageUnsupported(OnDeviceImageSupport)
-    /// The image has no size.
-    case unreadableImage
 }
 
 /// Apple's on-device Foundation Model, called through the system FoundationModels framework. Each request is a fresh
@@ -52,15 +40,6 @@ public enum OnDeviceModel {
         }
         #else
         return .unsupportedOS
-        #endif
-    }
-
-    public static var imageSupport: OnDeviceImageSupport {
-        #if canImport(FoundationModels)
-        guard #available(macOS 27, *) else { return .requiresNewerOS }
-        return SystemLanguageModel.default.capabilities.contains(.vision) ? .supported : .visionUnsupported
-        #else
-        return .requiresNewerOS
         #endif
     }
 
@@ -101,23 +80,6 @@ public enum OnDeviceModel {
         try await run(availability: { availability }) {
             try await LanguageModelSession(model: .default, instructions: instructions)
                 .respond(to: prompt, generating: type, includeSchemaInPrompt: true, options: options).content
-        }
-    }
-
-    /// The prompt followed by one image. Image support and the image's size are checked before the model is called.
-    @available(macOS 26.0, *)
-    public static func respond(instructions: String, prompt: String, image: CGImage,
-                               options: GenerationOptions) async throws -> String {
-        try await run(availability: { availability }) {
-            let support = imageSupport
-            guard support == .supported, #available(macOS 27.0, *) else { throw OnDeviceModelError.imageUnsupported(support) }
-            guard image.width > 0, image.height > 0 else { throw OnDeviceModelError.unreadableImage }
-            try Task.checkCancellation()
-            return try await LanguageModelSession(model: .default, instructions: instructions)
-                .respond(to: Prompt {
-                    prompt
-                    Attachment(image)
-                }, options: options).content
         }
     }
     #endif

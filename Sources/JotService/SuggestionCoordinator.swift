@@ -13,8 +13,6 @@ final class SuggestionCoordinator {
     private let agentContext: AgentContext
     private let allowed: () -> Bool
     private let readsScreen: () -> Bool
-    /// Add one image of the window around the field, when Screen Recording is allowed and the model takes images.
-    private let includesWindowImage: () -> Bool
     private let matchesHeardSpeech: () -> Bool
     /// The learned user voice, so speech in the user's voice takes the user role even with no hold in that session.
     private let userVoice: () -> UserVoice?
@@ -23,10 +21,9 @@ final class SuggestionCoordinator {
     private let notice: (String) -> Void
     private let card = SuggestionCard()
     private let gate = ModelCallGate(deadline: .seconds(3))
-    /// Apple Intelligence unless suggestions use the custom model. A window image goes only to Apple's on-device model.
+    /// Apple Intelligence unless suggestions use the custom model.
     private let model: ChosenModel
     private var requestTask: Task<Void, Never>?
-    private var requestImageTask: Task<WindowImageCapture.Result, Never>?
     private var monitorTask: Task<Void, Never>?
     private var sourceObserver: NSObjectProtocol?
     private var generation = 0
@@ -50,14 +47,11 @@ final class SuggestionCoordinator {
     private var usedHeard = false
     private var usedSpeech = false
     private var usedAgent = false
-    /// "off", "attached", or why no image went with the last request. Never the image.
-    private var windowImage = "off"
     /// Counts and outcomes only; never field, screen, prompt or output text.
     var diagnostics: [String: Any] { ["requests": requests, "insertions": insertions, "outcome": outcome, "reason": reason, "visible": card.isVisible,
                                     "keyboardEligible": keyboardAllowsSuggestions,
                                     "mode": lastMode, "screenContext": usedScreen, "speechContext": usedSpeech,
-                                    "heardContext": usedHeard, "agentContext": usedAgent, "agentMessagesHeld": agentContext.count,
-                                    "windowImage": windowImage] }
+                                    "heardContext": usedHeard, "agentContext": usedAgent, "agentMessagesHeld": agentContext.count] }
 
     static let needsNotes = SuggestionPresentation.needsNotes
 
@@ -65,12 +59,11 @@ final class SuggestionCoordinator {
          history: @escaping () -> SuggestionHistory? = { nil }, countUsage: @escaping ([UsageCounter]) -> Void = { _ in },
          agentContext: AgentContext = AgentContext(),
          allowed: @escaping () -> Bool, readsScreen: @escaping () -> Bool = { true },
-         includesWindowImage: @escaping () -> Bool = { false },
          window: @escaping () -> TimeInterval = { 600 }, matchesHeardSpeech: @escaping () -> Bool = { true },
          userVoice: @escaping () -> UserVoice? = { nil }, model: ChosenModel = ChosenModel(.suggestions),
          notice: @escaping (String) -> Void) {
         self.input = input; self.store = store; self.history = history; self.countUsage = countUsage; self.agentContext = agentContext; self.allowed = allowed
-        self.readsScreen = readsScreen; self.includesWindowImage = includesWindowImage
+        self.readsScreen = readsScreen
         self.window = window; self.matchesHeardSpeech = matchesHeardSpeech; self.notice = notice
         self.userVoice = userVoice; self.model = model
         refreshKeyboard()
@@ -79,7 +72,7 @@ final class SuggestionCoordinator {
         ) { [weak self] _ in MainActor.assumeIsolated { self?.refreshKeyboard(); self?.input.refreshShortcutState(); self?.dismiss(action: .keyboardSourceChanged) } }
     }
     isolated deinit {
-        requestTask?.cancel(); requestImageTask?.cancel(); monitorTask?.cancel()
+        requestTask?.cancel(); monitorTask?.cancel()
         if let sourceObserver { DistributedNotificationCenter.default().removeObserver(sourceObserver) }
     }
     private func refreshKeyboard() {
@@ -123,7 +116,6 @@ final class SuggestionCoordinator {
         receipt = nil
         generation += 1
         requestTask?.cancel(); requestTask = nil
-        requestImageTask?.cancel(); requestImageTask = nil
         monitorTask?.cancel(); monitorTask = nil
         gate.cancel()
         card.hide(); input.dismissSuggestionKeys()
@@ -143,7 +135,6 @@ final class SuggestionCoordinator {
             return
         }
         requests += 1; outcome = "loading"; reason = "none"; lastMode = "none"; usedScreen = false; usedSpeech = false; usedAgent = false; usedHeard = false
-        windowImage = "off"
         updateReceipt { $0.outcome = .loading }
         do { try input.captureTarget() }
         catch {
@@ -173,7 +164,6 @@ final class SuggestionCoordinator {
         if blank && field.role != kAXTextAreaRole { showNotice(Self.needsNotes, reason: "needs-notes"); return }
         let store = self.store()
         let reader = readsScreen() ? input.screenContextReader() : nil
-        let imageCapture = includesWindowImage() ? windowImageCapture() : nil
         let heardNotes = matchesHeardSpeech() ? Self.draftNotes(in: field) : nil
         let window = self.window()
         let voice = userVoice()
@@ -191,30 +181,11 @@ final class SuggestionCoordinator {
             do {
                 let now = Date()
                 let screenTask = Task.detached(priority: .userInitiated) { reader?.read() }
-                let imageTask = imageCapture.map { capture in Task { await capture.capture(within: Self.windowImageBudget) } }
-                self.requestImageTask = imageTask
-                defer {
-                    imageTask?.cancel()
-                    if token == self.generation { self.requestImageTask = nil }
-                }
                 let heardTask = Task.detached(priority: .userInitiated) { Self.heardSpeech(matching: heardNotes, in: store, now: now, window: window) }
                 let context = try await Task.detached(priority: .userInitiated) { try store?.suggestionContext(window: window, now: now, userVoice: voice) }.value
                 let screen = await screenTask.value
                 let heard = await heardTask.value
-                let captured = await withTaskCancellationHandler {
-                    await imageTask?.value
-                } onCancel: {
-                    imageTask?.cancel()
-                }
                 guard await self.isCurrent(token, field: field) else { return }
-                // Taken for this field and this request only; a later request or a focus change never sees it.
-                let image = captured?.image
-                if let captured {
-                    let outcome: SuggestionHistoryEntry.WindowImageOutcome = captured.timedOut ? .captureTimedOut
-                        : image == nil ? .captureFailed : .attached
-                    self.windowImage = outcome.rawValue
-                    self.updateReceipt { $0.windowImage = outcome; $0.windowImageMilliseconds = captured.milliseconds }
-                }
                 var sources: [SuggestionSource] = []
                 var excerpt: String?
                 if let screen, let text = ScreenContext.excerpt(screen.items, field: screen.field, visible: screen.visible) {
@@ -231,7 +202,7 @@ final class SuggestionCoordinator {
                     within: window, now: now) else {
                     self.dismiss(action: .sourcesChanged); return
                 }
-                let plan = SuggestionPlan.make(draft: field.draft, role: field.role, hasAssociatedContext: !sources.isEmpty || image != nil)
+                let plan = SuggestionPlan.make(draft: field.draft, role: field.role, hasAssociatedContext: !sources.isEmpty)
                 let mode: SuggestionMode
                 var before = field.draft.before, after = field.draft.after
                 switch plan {
@@ -272,30 +243,18 @@ final class SuggestionCoordinator {
                 }
                 self.rows = Array(Dictionary(uniqueKeysWithValues: ((context?.rows(for: selected) ?? []) + (self.usedHeard ? heard?.rows ?? [] : [])).map { ($0.id, $0) }).values)
                 // A reply needs something to answer. A continuation needs something to draw on: with only the user's text,
-                // the on-device model invents what comes next. The window image counts: it may show what Accessibility missed.
-                if selected.isEmpty && image == nil && self.refuseMissingContext(for: mode) { return }
+                // the on-device model invents what comes next.
+                if selected.isEmpty && self.refuseMissingContext(for: mode) { return }
                 // The conversation id ranked the sources; it is an opaque session id and says nothing to the model.
                 var prompted = input; prompted.target.conversation = nil
-                let textRequest = SuggestionPrompt.request(for: prompted, sources: selected)
-                let request = image == nil ? textRequest : SuggestionPrompt.addingWindowImage(to: textRequest)
+                let request = SuggestionPrompt.request(for: prompted, sources: selected)
                 let deadline = Self.deadline(for: mode)
                 self.updateReceipt {
                     $0.deadlineMilliseconds = mode == .reply ? 3_000 : 8_000
                     $0.generationStartedAt = Date()
                 }
-                let generator: ModelCallGate.Generator
-                if let image {
-                    generator = {
-                        let generated = try await AppleFMGeneration.generate($0, image: image, textOnly: textRequest,
-                            allowsTextOnly: !selected.isEmpty || mode == .draft,
-                            onImageRejected: { await self.recordImageRejection(token: token) })
-                        return generated.text ?? SuggestionPrompt.abstainMarker
-                    }
-                } else {
-                    let model = self.model
-                    generator = { try await model.generate($0) }
-                }
-                let result = await self.gate.call(request, deadline: deadline, generator: generator)
+                let model = self.model
+                let result = await self.gate.call(request, deadline: deadline) { try await model.generate($0) }
                 guard await self.isCurrent(token, field: field) else { return }
                 self.updateReceipt { receipt in
                     if let began = receipt.generationStartedAt {
@@ -311,10 +270,6 @@ final class SuggestionCoordinator {
                         self.dismiss(action: .sourcesChanged); self.reason = "sources-changed"; self.notice("Suggestion dismissed because its sources changed."); return
                     }
                 }
-                // Image support can change after preflight. If it was rejected, the text-only fallback must meet
-                // the same grounding requirement as a request that never had an image.
-                if image != nil && self.windowImage != SuggestionHistoryEntry.WindowImageOutcome.attached.rawValue && selected.isEmpty,
-                   self.refuseMissingContext(for: mode) { return }
                 self.present(result, mode: mode, plan: plan, field: field, before: before, excerpt: excerpt,
                              selected: selected, sessionTitle: context?.sessionTitle)
             } catch {
@@ -341,41 +296,18 @@ final class SuggestionCoordinator {
             input.showSuggestionKeys(.ready)
             guard let frame = input.targetFrame(timeout: 0.005) else { dismiss(action: .focusChanged); return }
             card.show(text: text.trimmingCharacters(in: .whitespaces), title: title,
-                      sources: SuggestionAttribution.line(plan: plan, selected: selected, sessionTitle: sessionTitle,
-                                                          windowImage: windowImage == SuggestionHistoryEntry.WindowImageOutcome.attached.rawValue),
+                      sources: SuggestionAttribution.line(plan: plan, selected: selected, sessionTitle: sessionTitle),
                       action: action, ready: true, at: frame)
         case .notice(let text, let reason): showNotice(text, reason: reason)
         case .dismiss: dismiss(action: .serviceStopped)
         }
     }
 
-    /// A selection rewrite is grounded in its seed. Replies and continuations need external context even when an
-    /// optional image was captured but the model rejected it before generation. True when the notice was shown.
+    /// A selection rewrite is grounded in its seed. Replies and continuations need external context. True when the notice was shown.
     private func refuseMissingContext(for mode: SuggestionMode) -> Bool {
         guard case .notice(let text, let reason) = SuggestionPresentation.missingContext(for: mode) else { return false }
         showNotice(text, reason: reason)
         return true
-    }
-
-    /// Record the transition before a text retry: even a failed or timed-out retry used the text template.
-    private func recordImageRejection(token: Int) {
-        guard token == generation else { return }
-        windowImage = SuggestionHistoryEntry.WindowImageOutcome.unsupported.rawValue
-        updateReceipt { $0.windowImage = .unsupported }
-    }
-
-    /// Where to take this request's window image, or nil with the reason recorded. The image is optional: without
-    /// permission, image support or the field's window, the request goes on with text alone. Screen Recording is asked
-    /// for only when the setting is turned on, never here.
-    private func windowImageCapture() -> WindowImageCapture? {
-        let skipped: SuggestionHistoryEntry.WindowImageOutcome
-        if !WindowImageCapture.permitted { skipped = .noPermission }
-        else if model.usesCustomModel || !AppleFMGeneration.acceptsImages { skipped = .unsupported }
-        else if let capture = input.windowImageCapture() { return capture }
-        else { skipped = .noWindow }
-        windowImage = skipped.rawValue
-        updateReceipt { $0.windowImage = skipped }
-        return nil
     }
 
     /// The notes a draft would rewrite; nil for a blank field, which gets a reply instead.
@@ -392,9 +324,6 @@ final class SuggestionCoordinator {
         guard let notes, let store, let rows = try? store.heardRows(now: now, lookback: min(window, HeardSpeech.lookback)) else { return nil }
         return HeardSpeech.match(notes: notes, rows: rows)
     }
-
-    /// The longest a request waits for its window image. A later image is dropped and the request goes on with text alone.
-    private static let windowImageBudget: Duration = .seconds(1)
 
     /// A draft or a continuation can run to several sentences; the on-device model needs longer for them than for a one-line reply.
     private static func deadline(for mode: SuggestionMode) -> Duration { mode == .draft || mode == .continuation ? .seconds(8) : .seconds(3) }
