@@ -53,6 +53,7 @@ struct SessionsView: View {
     @State private var labelTarget: Transcript?
     @State private var labelDraft = ""
     @State private var copied = false
+    @State private var confirmDelete = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -184,13 +185,21 @@ struct SessionsView: View {
                     }
                 }.modifier(PrimaryGlassButton()).help("Saves Markdown to Documents/Jot Sessions and shows it in Finder")
                 Button("Delete session", systemImage: "trash", role: .destructive) {
-                    Task {
-                        do { try await service.deleteSession(session.sessionID) }
-                        catch { service.notice = error.localizedDescription }
-                    }
+                    confirmDelete = true
                 }.labelStyle(.iconOnly).modifier(GlassButton())
                     .disabled(!service.canDeleteSession(session.sessionID))
                     .help("Delete this saved session")
+                    .confirmationDialog("Delete this session?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                        Button("Delete", role: .destructive) {
+                            Task {
+                                do { try await service.deleteSession(session.sessionID) }
+                                catch { service.notice = error.localizedDescription }
+                            }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("This removes the session and all its transcript rows. This cannot be undone.")
+                    }
             }
         }
     }

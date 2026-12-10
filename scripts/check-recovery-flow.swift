@@ -150,17 +150,19 @@ struct RecoveryFlowChecks {
         let reopenedAttempt = try reopened.latestRecoverableDictationAttempt()
         precondition(reopenedAttempt?.text == expected, "Saved dictation did not survive reopening storage")
         print("PASS: 75-second hold persisted all 25 chunks before release; failed delivery retained across store reopen.")
-        // Live keeps every saved row, so what it built row by row is compared with its own fresh read of the session.
+        // Live hides a held dictation that listening also heard, matching Sessions and exports (#395).
         let builtLive = service.library.live.paragraphs.map(\.text)
         service.library.reloadLive()
         await service.library.waitForReads()
         precondition(service.library.live.paragraphs.map(\.text) == builtLive, "Live differs from a full read of the session")
-        precondition(service.library.live.paragraphs.contains { $0.mode == "dictation" }, "Live did not show the saved dictation")
-        print("PASS: Live adds each saved row and the held dictation as they are saved, matching a full read.")
+        precondition(!service.library.live.paragraphs.contains { $0.mode == "dictation" }, "Live showed a held dictation that listening also heard (#395)")
+        precondition(service.library.live.paragraphs.map(\.text) == [expected], "Live did not keep the ambient rows that covered the hold")
+        print("PASS: Live hides a held dictation that listening also heard, showing the ambient rows once (#395).")
         // Listening heard the whole hold too. Sessions and exports show those words once, as the listening rows.
         let reading = await service.library.sessionParagraphs(service.timeline.activeSessionID!)
         precondition(reading.map(\.text) == [expected] && reading.allSatisfy { $0.mode == "ambient" }, "Sessions shows a hold that listening also heard twice")
-        print("PASS: Sessions shows a hold that listening also heard once.")
+        precondition(reading.map(\.text) == service.library.live.paragraphs.map(\.text), "Live differs from Sessions for a heard hold (#395)")
+        print("PASS: Sessions and Live show a hold that listening also heard once.")
 
         // A tap while paused reaches cancelTap without begin(), with the finished attempt still current; it must not delete it.
         service.dictation.cancelTap()

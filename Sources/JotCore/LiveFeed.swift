@@ -1,6 +1,10 @@
 import Foundation
 
 /// The paragraphs Live shows for one session. It reads the session once, then takes rows and cleaned text as they are saved, and regroups only from the paragraph a change touches. Grouping follows the same rules as Sessions and export: TranscriptGrouping.foldContinuation, then TranscriptExport.canMerge and merge.
+///
+/// Live applies the same clock normalization and heard-dictation hiding as Sessions and Markdown:
+/// rows are placed on the session's clock (`sessionTimed`), and a dictation row that ambient
+/// speech covers at least half of is hidden (`withoutHeardDictation`).
 public struct LiveFeed: Sendable {
     /// The session shown; nil shows nothing.
     public private(set) var sessionID: String?
@@ -10,7 +14,9 @@ public struct LiveFeed: Sendable {
     public private(set) var revision = 0
     /// Goes up when cleaned text replaces raw text, so the screen can mark the replacement.
     public private(set) var cleanupRevision = 0
-    /// The session's saved rows in spoken order, with speaker names applied.
+    /// All rows saved in the session in their original (unshifted) form, so later appends/cleanups normalize on the same clock as a full read.
+    private var rawRows: [Transcript] = []
+    /// The session's visible saved rows in spoken order, with speaker names applied.
     private var rows: [Transcript] = []
     /// Each row after the continuation rule, one for one with rows.
     private var folded: [Transcript] = []
@@ -23,11 +29,13 @@ public struct LiveFeed: Sendable {
     public init() {}
 
     /// Shows one session from a full read: its rows and speaker names, grouped with this paragraph gap.
+    /// Applies clock normalization and heard-dictation hiding, matching Sessions and Markdown.
     public mutating func show(sessionID: String?, rows: [Transcript], labels: [String: String], gap: Double) {
         self.sessionID = sessionID
         self.labels = labels
         self.gap = gap
-        self.rows = rows.map(labeled).sorted(by: Self.spokenBefore)
+        rawRows = rows
+        self.rows = Self.normalizedRows(from: rawRows, labels: labels)
         folded = []
         paragraphs = []
         paragraphStarts = []
@@ -35,29 +43,45 @@ public struct LiveFeed: Sendable {
     }
 
     /// Adds rows just saved, each at its spoken time. Rows of another session are ignored.
+    /// Re-normalizes from the raw saved rows onto the session clock and re-runs heard-dictation hiding,
+    /// so a dictation row covered by newly-arrived ambient rows is hidden and the live feed always
+    /// agrees with a fresh read.
     public mutating func append(_ saved: [Transcript]) {
-        var first = rows.count
-        for row in saved.map(labeled) where row.sessionID == sessionID {
-            var index = rows.count
-            while index > 0 && Self.spokenBefore(row, rows[index - 1]) { index -= 1 }
-            rows.insert(row, at: index)
-            first = min(first, index)
+        let incoming = saved.filter { $0.sessionID == sessionID }
+        guard !incoming.isEmpty else { return }
+        rawRows.append(contentsOf: incoming)
+        let nextRows = Self.normalizedRows(from: rawRows, labels: labels)
+        // Fast path: if every existing visible row is unchanged in place and only new rows arrived at the end,
+        // regroup incrementally from the first new row. Otherwise regroup from the first differing index.
+        var firstDiff = 0
+        while firstDiff < rows.count && firstDiff < nextRows.count && rows[firstDiff] == nextRows[firstDiff] {
+            firstDiff += 1
         }
-        guard first < rows.count else { return }
-        regroup(from: first)
+        guard firstDiff < rows.count || firstDiff < nextRows.count else { return }
+        rows = nextRows
+        regroup(from: firstDiff)
     }
 
     /// Puts cleaned text in place of the raw text of each row it names by id. Ids not shown are ignored.
+    /// If cleanup empties a row (e.g., drops filler), re-filtering `isSpoken` removes it just like a full read.
     public mutating func replace(texts: [String: String]) {
-        var first = rows.count
+        var matchedRaw = false
         for (id, text) in texts {
-            guard let index = rows.lastIndex(where: { $0.id == id }) else { continue }
-            rows[index].text = text
-            first = min(first, index)
+            if let rawIndex = rawRows.lastIndex(where: { $0.id == id }) {
+                rawRows[rawIndex].text = text
+                matchedRaw = true
+            }
         }
-        guard first < rows.count else { return }
+        guard matchedRaw else { return }
+        let nextRows = Self.normalizedRows(from: rawRows, labels: labels)
+        var firstDiff = 0
+        while firstDiff < rows.count && firstDiff < nextRows.count && rows[firstDiff] == nextRows[firstDiff] {
+            firstDiff += 1
+        }
+        guard firstDiff < rows.count || firstDiff < nextRows.count else { return }
         cleanupRevision += 1
-        regroup(from: first)
+        rows = nextRows
+        regroup(from: firstDiff)
     }
 
     /// Rows before `first` are unchanged, and so is the grouping of every paragraph that ends before it. New rows at the end continue the last paragraph; any other change regroups from the start of the paragraph that holds row `first`.
@@ -94,10 +118,15 @@ public struct LiveFeed: Sendable {
     /// The name shown for a speaker of the session on screen; nil when it has none.
     public func label(for speakerID: String?) -> String? { speakerID.flatMap { labels[$0] } }
 
-    private func labeled(_ row: Transcript) -> Transcript {
-        var named = row
-        named.speakerLabel = row.speakerID.flatMap { labels[$0] }
-        return named
+    private static func normalizedRows(from rawRows: [Transcript], labels: [String: String]) -> [Transcript] {
+        let timed = TranscriptExport.sessionTimed(rawRows)
+        let spoken = timed.filter(TranscriptExport.isSpoken)
+        let visible = TranscriptExport.withoutHeardDictation(spoken)
+        return visible.map { row in
+            var named = row
+            named.speakerLabel = row.speakerID.flatMap { labels[$0] }
+            return named
+        }.sorted(by: Self.spokenBefore)
     }
 
     /// The order TranscriptStore.session(id:) reads: absolute start time, then id.
