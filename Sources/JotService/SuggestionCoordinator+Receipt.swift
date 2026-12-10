@@ -23,8 +23,6 @@ extension SuggestionCoordinator {
         var deadlineMilliseconds: Int?
         var generationMilliseconds: Int?
         var previewMilliseconds: Int?
-        var windowImage: SuggestionHistoryEntry.WindowImageOutcome?
-        var windowImageMilliseconds: Int?
         var generationStartedAt: Date?
         var outcome: SuggestionHistoryEntry.Outcome = .requested
         var reason: SuggestionHistoryEntry.Reason?
@@ -40,7 +38,6 @@ extension SuggestionCoordinator {
                 selectionCharacters: selectionCharacters, selected: selected, excluded: excluded,
                 agentInput: agentInput, deadlineMilliseconds: deadlineMilliseconds,
                 generationMilliseconds: generationMilliseconds, previewMilliseconds: previewMilliseconds,
-                windowImage: windowImage, windowImageMilliseconds: windowImageMilliseconds,
                 outcome: outcome, reason: reason, action: action, complete: complete)
         }
         /// The field a request reads, before any context. Its role, purpose and sizes; never its text.

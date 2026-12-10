@@ -34,7 +34,6 @@ public final class SpeechService: ObservableObject {
         agentContext: agentContext,
         allowed: { [weak self] in self?.canRequestSuggestion == true },
         readsScreen: { [weak self] in self?.suggestionScreenContext == true },
-        includesWindowImage: { [weak self] in self?.suggestionWindowImage == true },
         window: { [weak self] in TimeInterval((self?.suggestionWindowMinutes ?? 10) * 60) },
         matchesHeardSpeech: { [weak self] in self?.suggestionHeardMatches == true },
         userVoice: { [weak self] in self?.speakers.userVoice },
@@ -206,8 +205,6 @@ public final class SpeechService: ObservableObject {
     @Published public var accessibilityGranted = DictationInput.accessibilityGranted
     /// macOS's own Fn/Globe action, which also fires on every Fn hold unless it is Do Nothing.
     @Published public private(set) var fnKeyUsage = SpeechService.readFnKeyUsage()
-    /// Screen Recording, for the optional window image. macOS may need Jot reopened before a new permission applies.
-    @Published public private(set) var screenRecordingAllowed = WindowImageCapture.permitted
     @Published public private(set) var cachedModelBytes = ModelCache.bytesOnDisk()
     /// Set when a resume would download models that are not cached yet. The view asks before any download starts.
     @Published public var downloadPrompt: Int64?
@@ -573,8 +570,6 @@ public final class SpeechService: ObservableObject {
         if micPermission != microphone { micPermission = microphone }
         let accessibility = DictationInput.accessibilityGranted
         if accessibilityGranted != accessibility { accessibilityGranted = accessibility }
-        let screen = WindowImageCapture.permitted
-        if screenRecordingAllowed != screen { screenRecordingAllowed = screen }
         let fnUsage = Self.readFnKeyUsage()
         if fnKeyUsage != fnUsage { fnKeyUsage = fnUsage }
     }

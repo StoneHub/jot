@@ -8,11 +8,11 @@ final class KeyboardTextEvents: @unchecked Sendable {
     private init(events: [(CGEvent, CGEvent)]) { self.events = events }
 
     static func make(_ text: String, marker: Int64) throws -> KeyboardTextEvents {
-        guard let source = CGEventSource(stateID: .privateState) else { throw ClipboardInsertion.Failure.directUnavailable }
+        guard let source = CGEventSource(stateID: .privateState) else { throw DictationInput.InputError.pasteUnavailable }
         let events = try UnicodeTyping.chunks(text).map { chunk -> (CGEvent, CGEvent) in
             guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
                   let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
-                throw ClipboardInsertion.Failure.directUnavailable
+                throw DictationInput.InputError.pasteUnavailable
             }
             down.flags = []
             up.flags = []

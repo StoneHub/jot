@@ -54,12 +54,19 @@ extension ModelCallGate {
     /// dismissed request alive, and a native capture that ignores cancellation cannot deliver a late image.
     public static func value<Value: Sendable>(of task: Task<Value, Never>, within limit: Duration) async -> Value? {
         guard !Task.isCancelled else { task.cancel(); return nil }
-        let wait = OptionalContextWait<Value>()
         let value = await withTaskCancellationHandler {
-            await wait.value(of: task, within: limit)
+            await withTaskGroup(of: Value?.self) { group in
+                group.addTask { await task.value }
+                group.addTask {
+                    try? await Task.sleep(for: limit)
+                    return nil
+                }
+                let result = await group.next() ?? nil
+                group.cancelAll()
+                return result
+            }
         } onCancel: {
             task.cancel()
-            Task { @MainActor in wait.cancel() }
         }
         return Task.isCancelled ? nil : value
     }

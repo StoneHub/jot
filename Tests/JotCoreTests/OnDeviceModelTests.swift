@@ -25,17 +25,6 @@ final class OnDeviceModelTests: XCTestCase {
         }
     }
 
-    func testImageRejectionKeepsItsType() async {
-        do {
-            _ = try await OnDeviceModel.run(availability: { .available }) { () -> String in
-                throw OnDeviceModelError.imageUnsupported(.visionUnsupported)
-            }
-            XCTFail("Expected a rejection")
-        } catch {
-            XCTAssertEqual(error as? OnDeviceModelError, .imageUnsupported(.visionUnsupported))
-        }
-    }
-
     func testCancellationWinsOverALateModelError() async {
         let task = Task {
             try await OnDeviceModel.run(availability: { .available }) { () -> String in
