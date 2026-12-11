@@ -44,21 +44,70 @@ public struct LibraryRows: Sendable {
 
     /// Folds a committed block after an asynchronous read. Another snapshot may
     /// already include these ids, or cleanup may already have edited their text.
-    /// Read only this block's rows and session summaries, then replace by identity.
+    /// Batch-reads only this block's unique rows and O(1) session summaries, then replaces by identity.
     public mutating func addCommitted(_ saved: [Transcript], savedTo store: TranscriptStore) throws {
-        let committed = try saved.compactMap { try store.read(id: $0.id) }
-        let submittedIDs = Set(saved.map(\.id))
-        if recentIsCurrent { recent = Self.newest(committed, merging: recent.filter { !submittedIDs.contains($0.id) }, limit: Self.recentLimit) }
-        else { try readRecent(from: store) }
-        if !sessionsAreCurrent { try readSessions(from: store); return }
-        for id in Set(saved.filter { $0.mode == "ambient" }.map(\.sessionID)) {
-            sessions.removeAll { $0.sessionID == id }
-            if let summary = try store.sessionSummary(id: id) { sessions.append(summary) }
+        do {
+            guard !saved.isEmpty else {
+                if !recentIsCurrent { try readRecent(from: store) }
+                if !sessionsAreCurrent { try readSessions(from: store) }
+                return
+            }
+            var submittedIDs = Set<String>()
+            let uniqueIDs = saved.map(\.id).filter { submittedIDs.insert($0).inserted }
+            let committed = try store.read(ids: uniqueIDs)
+            if recentIsCurrent {
+                let committedIDs = Set(committed.map(\.id))
+                let deletedFromFullRecent = recent.count >= Self.recentLimit &&
+                    recent.contains { submittedIDs.contains($0.id) && !committedIDs.contains($0.id) }
+                if deletedFromFullRecent {
+                    try readRecent(from: store)
+                } else {
+                    recent = Self.newest(committed, merging: recent.filter { !submittedIDs.contains($0.id) }, limit: Self.recentLimit)
+                }
+            } else {
+                try readRecent(from: store)
+            }
+            if !sessionsAreCurrent { try readSessions(from: store); return }
+            let hadFullSessionList = sessions.count >= Self.sessionLimit
+            var removedExistingSession = false
+            var emptyAmbientSessions = Set<String>()
+            var affectedSessions = Set<String>()
+            for row in saved where row.mode == "ambient" { affectedSessions.insert(row.sessionID) }
+            for row in committed where row.mode == "ambient" { affectedSessions.insert(row.sessionID) }
+            for id in affectedSessions {
+                let beforeCount = sessions.count
+                sessions.removeAll { $0.sessionID == id }
+                if let summary = try store.sessionSummary(id: id) {
+                    sessions.append(summary)
+                } else {
+                    emptyAmbientSessions.insert(id)
+                    if sessions.count < beforeCount {
+                        removedExistingSession = true
+                    }
+                }
+            }
+            if !emptyAmbientSessions.isEmpty && recentIsCurrent {
+                let hadMatchingRecent = recent.contains { $0.mode == "ambient" && emptyAmbientSessions.contains($0.sessionID) }
+                if hadMatchingRecent {
+                    if recent.count >= Self.recentLimit {
+                        try readRecent(from: store)
+                    } else {
+                        recent.removeAll { $0.mode == "ambient" && emptyAmbientSessions.contains($0.sessionID) }
+                    }
+                }
+            }
+            if removedExistingSession && hadFullSessionList {
+                try readSessions(from: store)
+                return
+            }
+            sessions = Array(sessions.sorted {
+                if $0.lastTranscriptAt != $1.lastTranscriptAt { return $0.lastTranscriptAt > $1.lastTranscriptAt }
+                return $0.sessionID.utf8.lexicographicallyPrecedes($1.sessionID.utf8)
+            }.prefix(Self.sessionLimit))
+        } catch {
+            recentIsCurrent = false; sessionsAreCurrent = false
+            throw error
         }
-        sessions = Array(sessions.sorted {
-            if $0.lastTranscriptAt != $1.lastTranscriptAt { return $0.lastTranscriptAt > $1.lastTranscriptAt }
-            return $0.sessionID.utf8.lexicographicallyPrecedes($1.sessionID.utf8)
-        }.prefix(Self.sessionLimit))
     }
 
     /// Cleaned text a phrase has just saved, by row id. The rows keep their places; Sessions holds no text.

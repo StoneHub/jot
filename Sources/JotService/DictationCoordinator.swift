@@ -24,6 +24,8 @@ public final class DictationCoordinator {
     private var recoveryTask: Task<Void, Never>?
     private var discardedAttemptIDs = Set<String>()
     private var attemptHadGap = false
+    /// Incremental, coalescing recovery persistence state for the active hold.
+    private var activePersistence: AttemptPersistenceState?
     /// The entries enabled when the hold began, so a mid-hold edit does not change what gets inserted.
     private var vocabulary = PersonalVocabulary()
     private let speakerMute = DictationSpeakerMute()
@@ -105,6 +107,8 @@ public final class DictationCoordinator {
         let attempt = DictationAttempt(id: ticket.uuidString, sessionID: timeline.sessionID,
             startedAt: started, state: .capturing, updatedAt: started)
         currentAttempt = attempt
+        activePersistence?.close()
+        activePersistence = AttemptPersistenceState(attempt: attempt)
         if let operation = submitSave(attempt) {
             let owner = self.owner
             Task { [weak self] in
@@ -136,8 +140,12 @@ public final class DictationCoordinator {
         attempt.endedAt = max(attempt.startedAt, timeline.sessionStarted.addingTimeInterval(timeline.ambientOffset))
         attempt.state = .recognizing
         attempt.updatedAt = attempt.endedAt!
+        if attempt.text.isEmpty, let savedText = activePersistence?.latestSavedText, !savedText.isEmpty {
+            attempt.text = savedText
+        }
         currentAttempt = attempt
         attemptEndOffset = timeline.ambientOffset
+        activePersistence?.transitionToRecognizing(endedAt: attempt.endedAt!)
         if let operation = submitSave(attempt) {
             let owner = self.owner
             Task { [weak self] in
@@ -169,6 +177,8 @@ public final class DictationCoordinator {
         markPerformance(.dictationCancelled)
         if let id = currentAttempt?.id {
             discardedAttemptIDs.insert(id)
+            activePersistence?.close()
+            activePersistence = nil
             if let store = library.store {
                 let operation = library.storeExecutor.submit { try store.deleteDictationAttempt(id: id) }
                 Task { try? await operation.value }
@@ -203,13 +213,25 @@ public final class DictationCoordinator {
     /// Clear in Dictations drops the live attempt along with the rows.
     func discardForHistoryReset() {
         if let id = currentAttempt?.id { discardedAttemptIDs.insert(id) }
+        activePersistence?.close(); activePersistence = nil
         recoveryTask?.cancel(); recoveryTask = nil
         currentAttempt = nil; isActive = false; isPending = false
         speakerMute.end(); highlight.hide(); input.discardTarget()
     }
 
     /// Rows deleted from Dictations must not come back through a pending attempt built on them.
-    func discard(ids: [String]) { discardedAttemptIDs.formUnion(ids) }
+    func discard(ids: [String]) {
+        discardedAttemptIDs.formUnion(ids)
+        if let id = currentAttempt?.id, ids.contains(id) {
+            activePersistence?.close()
+            activePersistence = nil
+        }
+    }
+
+    /// Explicitly invalidates the active hold's incremental recovery cache (e.g. after cleanup, relabel, or deletion).
+    func invalidateRecoveryCache() {
+        activePersistence?.invalidate()
+    }
 
     func waitForRecovery() async {
         if let recoveryTask { await recoveryTask.value }
@@ -297,6 +319,7 @@ public final class DictationCoordinator {
             if text.isEmpty || attemptHadGap {
                 attempt.state = .deliveryFailed
                 // Current before the save: a listening block recognized meanwhile must not save the attempt back as recognizing.
+                if activePersistence?.attemptID == attempt.id { activePersistence?.close(); activePersistence = nil }
                 currentAttempt = attempt
                 try await save(attempt)
                 guard await isCurrentAfterDeletion(id, session: started.sessionID) else { return }
@@ -314,6 +337,7 @@ public final class DictationCoordinator {
                 timing.finish(attemptHadGap ? .failed : .noSpeech)
             } else {
                 attempt.state = .ready
+                if activePersistence?.attemptID == attempt.id { activePersistence?.close(); activePersistence = nil }
                 currentAttempt = attempt
                 try await save(attempt)
                 guard await isCurrentAfterDeletion(id, session: started.sessionID) else { return }
@@ -349,6 +373,7 @@ public final class DictationCoordinator {
                 attempt.text = DictationCleanup.prepare(attempt.text, vocabulary: vocabulary).text
             }
             attempt.state = .deliveryFailed; attempt.updatedAt = now()
+            if activePersistence?.attemptID == attempt.id { activePersistence?.close(); activePersistence = nil }
             currentAttempt = attempt
             try? await save(attempt)
             guard await isCurrentAfterDeletion(id, session: started.sessionID) else { return }
@@ -410,24 +435,30 @@ public final class DictationCoordinator {
         }
     }
 
-    /// Each recognized block inside the hold refreshes the saved attempt text, so a crash mid-hold loses only the unrecognized tail.
+    /// Each recognized block inside the hold incrementally refreshes the saved attempt text, so a crash mid-hold loses only the unrecognized tail without rescanning the entire hold.
     func updateAttemptText(for job: AudioJob) {
         guard let attempt = currentAttempt, attempt.sessionID == job.sessionID,
               !discardedAttemptIDs.contains(attempt.id),
               attempt.state == .capturing || attempt.state == .recognizing,
               let store = library.store else { return }
+        let persistence: AttemptPersistenceState
+        if let existing = activePersistence, existing.attemptID == attempt.id {
+            persistence = existing
+        } else {
+            let created = AttemptPersistenceState(attempt: attempt)
+            activePersistence = created
+            persistence = created
+        }
         let upperBound = attempt.endedAt ?? now()
         let updatedAt = now()
         let hadGap = attemptHadGap
+        guard persistence.enqueueUpdate(
+            state: attempt.state, endedAt: attempt.endedAt,
+            upperBound: upperBound, updatedAt: updatedAt, hadGap: hadGap
+        ) else { return }
+
         let operation = library.storeExecutor.submit { () throws -> DictationAttempt? in
-            let text = try store.recoveryText(from: attempt.startedAt, through: upperBound)
-            guard !text.isEmpty else { return nil }
-            var updated = attempt
-            updated.text = text
-            updated.hasGap = hadGap
-            updated.updatedAt = updatedAt
-            try store.saveDictationAttempt(updated)
-            return updated
+            try persistence.drain(using: store)
         }
         let owner = self.owner
         Task { [weak self] in
@@ -436,11 +467,17 @@ public final class DictationCoordinator {
             do {
                 guard let updated = try await operation.value,
                       await isCurrentAfterDeletion(attempt.id, session: attempt.sessionID),
-                      currentAttempt?.state == attempt.state else { return }
-                currentAttempt = updated
+                      let current = currentAttempt,
+                      current.state == .capturing || current.state == .recognizing else { return }
+                var applied = updated
+                applied.state = current.state
+                if let currentEnd = current.endedAt { applied.endedAt = currentEnd }
+                currentAttempt = applied
                 if isActive { setRecoveryNotice("Dictation is being saved as you speak.") }
             } catch {
-                if await isCurrentAfterDeletion(attempt.id, session: attempt.sessionID), currentAttempt?.state == attempt.state {
+                if await isCurrentAfterDeletion(attempt.id, session: attempt.sessionID),
+                   let current = currentAttempt,
+                   current.state == .capturing || current.state == .recognizing {
                     setRecoveryNotice("Speech is still being recognized, but the recovery record could not be updated.")
                 }
             }
@@ -466,6 +503,168 @@ public final class DictationCoordinator {
         guard let store = library.store else { throw JotError.message("Saved history is unavailable.") }
         return try await library.storeExecutor.perform {
             try store.latestRecoverableDictationAttempt()
+        }
+    }
+}
+
+/// Lock-protected incremental recovery state for one active dictation hold.
+/// Coalesces bursts of recognized blocks onto one `storeExecutor` drain while preserving exact FIFO ordering
+/// against `end()`, `cancelTap()`, and `storeExecutor.flush()`.
+private final class AttemptPersistenceState: @unchecked Sendable {
+    private let lock = NSLock()
+    let attemptID: String
+    let sessionID: String
+    let startedAt: Date
+    private var state: DictationAttempt.State
+    private var endedAt: Date?
+    private var hadGap: Bool
+    private var pendingUpperBound: Date?
+    private var pendingUpdatedAt: Date?
+    private var hasPendingUpdate = false
+    private var scheduled = false
+    private var closed = false
+    private var invalidationEpoch: UInt64 = 0
+    private var lastSavedText: String?
+    private var lastSavedHasGap: Bool?
+    private var lastSavedState: DictationAttempt.State?
+    private var lastSavedEndedAt: Date?
+    private var window: RecoveryTextWindow
+
+    init(attempt: DictationAttempt) {
+        self.attemptID = attempt.id
+        self.sessionID = attempt.sessionID
+        self.startedAt = attempt.startedAt
+        self.state = attempt.state
+        self.endedAt = attempt.endedAt
+        self.hadGap = attempt.hasGap
+        self.window = RecoveryTextWindow(lowerBound: attempt.startedAt)
+    }
+
+    var latestSavedText: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastSavedText
+    }
+
+    func enqueueUpdate(state: DictationAttempt.State, endedAt: Date?, upperBound: Date, updatedAt: Date, hadGap: Bool) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return false }
+        self.state = state
+        if let endedAt { self.endedAt = endedAt }
+        self.hadGap = self.hadGap || hadGap
+        if let existing = pendingUpperBound {
+            pendingUpperBound = max(existing, upperBound)
+        } else {
+            pendingUpperBound = upperBound
+        }
+        pendingUpdatedAt = updatedAt
+        hasPendingUpdate = true
+        guard !scheduled else { return false }
+        scheduled = true
+        return true
+    }
+
+    func transitionToRecognizing(endedAt: Date) {
+        lock.lock()
+        self.state = .recognizing
+        self.endedAt = endedAt
+        lock.unlock()
+    }
+
+    func invalidate() {
+        lock.lock()
+        invalidationEpoch &+= 1
+        window.invalidate()
+        lastSavedText = nil
+        lock.unlock()
+    }
+
+    func close() {
+        lock.lock()
+        closed = true
+        hasPendingUpdate = false
+        lock.unlock()
+    }
+
+    func drain(using store: TranscriptStore) throws -> DictationAttempt? {
+        var latestSaved: DictationAttempt?
+        do {
+            while true {
+                lock.lock()
+                if closed || !hasPendingUpdate {
+                    scheduled = false
+                    lock.unlock()
+                    return latestSaved
+                }
+                let epoch = invalidationEpoch
+                let targetUpper = endedAt ?? pendingUpperBound ?? startedAt
+                let targetUpdated = pendingUpdatedAt ?? targetUpper
+                let stepGap = hadGap
+                var workingWindow = window
+                let previousText = lastSavedText
+                let previousGap = lastSavedHasGap
+                let previousState = lastSavedState
+                let previousEndedAt = lastSavedEndedAt
+                hasPendingUpdate = false
+                lock.unlock()
+
+                let text = try store.updateRecoveryText(&workingWindow, through: targetUpper)
+
+                var attemptToSave: DictationAttempt?
+                var retryAfterInvalidation = false
+                lock.lock()
+                if closed {
+                    scheduled = false
+                    lock.unlock()
+                    return nil
+                }
+                if invalidationEpoch != epoch {
+                    hasPendingUpdate = true
+                    retryAfterInvalidation = true
+                } else {
+                    window = workingWindow
+                    let effectiveState = state
+                    let effectiveEndedAt = endedAt
+                    let effectiveGap = hadGap || stepGap
+                    let changed = text != previousText || effectiveGap != previousGap ||
+                        effectiveState != previousState || effectiveEndedAt != previousEndedAt
+                    if !text.isEmpty && changed {
+                        attemptToSave = DictationAttempt(
+                            id: attemptID, sessionID: sessionID,
+                            startedAt: startedAt, endedAt: effectiveEndedAt,
+                            text: text, state: effectiveState,
+                            hasGap: effectiveGap, updatedAt: targetUpdated
+                        )
+                    }
+                }
+                lock.unlock()
+
+                if retryAfterInvalidation { continue }
+
+                if let updated = attemptToSave {
+                    lock.lock()
+                    let isClosed = closed
+                    lock.unlock()
+                    if isClosed {
+                        lock.lock(); scheduled = false; lock.unlock()
+                        return nil
+                    }
+                    try store.saveDictationAttempt(updated)
+                    lock.lock()
+                    lastSavedText = updated.text
+                    lastSavedHasGap = updated.hasGap
+                    lastSavedState = updated.state
+                    lastSavedEndedAt = updated.endedAt
+                    lock.unlock()
+                    latestSaved = updated
+                }
+            }
+        } catch {
+            lock.lock()
+            scheduled = false
+            lock.unlock()
+            throw error
         }
     }
 }

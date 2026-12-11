@@ -93,6 +93,10 @@ struct RecoveryFlowChecks {
             try await measureListeningOverhead()
             return
         }
+        if CommandLine.arguments.contains("--measure-scaling") {
+            try await measureSQLiteScaling()
+            return
+        }
         let watchdog = Task.detached {
             try await Task.sleep(for: .seconds(90))
             FileHandle.standardError.write(Data("Recovery checks timed out.\n".utf8))
@@ -225,6 +229,8 @@ struct RecoveryFlowChecks {
         try await checkTuningAudio(directory: directory)
         try await checkLibraryReadsStayResponsive(directory: directory)
         try await checkDeletionFailurePreservesLateRecognition(directory: directory)
+        try await checkDictationPersistenceCoalescingAndCancellation(directory: directory)
+        try await checkSessionLibraryConcurrencyAndParity(directory: directory)
         try await CaptureFlowChecks.run()
         if CommandLine.arguments.contains("--cleanup-model") { try await checkPhraseCleanupModel() }
 
