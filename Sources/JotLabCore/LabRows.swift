@@ -1,4 +1,5 @@
 import Foundation
+import JotCore
 
 /// Builds a variant's rows from one recognition run's saved rows and words, the way Regroup and the speaker pass rewrite a
 /// session: `RowRelabel` keeps or splits each row by the final speakers, and every resulting row also reports its live speaker.

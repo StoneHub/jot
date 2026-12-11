@@ -1,5 +1,15 @@
 import XCTest
-@testable import JotCore
+import JotCore
+@testable import JotLabCore
+
+private final class LabMemoryDefaults: UserDefaults {
+    private var values: [String: Any] = [:]
+    private let lock = NSLock()
+    init() { super.init(suiteName: nil)! }
+    override func object(forKey key: String) -> Any? { lock.withLock { values[key] } }
+    override func set(_ value: Any?, forKey key: String) { lock.withLock { values[key] = value } }
+    override func removeObject(forKey key: String) { _ = lock.withLock { values.removeValue(forKey: key) } }
+}
 
 final class TuningLabTests: XCTestCase {
     // MARK: Variants
@@ -31,7 +41,7 @@ final class TuningLabTests: XCTestCase {
     }
 
     func testVariantAppliesOverTheBaseSettingsWithTheSameValidationAsJotSettingsSet() throws {
-        let defaults = MemoryDefaults()
+        let defaults = LabMemoryDefaults()
         let settings = JotSettings(defaults: defaults)
         let variant = try LabVariant.parse(Data(#"[{"name": "a", "settings": {"chunkMaximumSeconds": 99, "cleanUpTranscriptions": false}}]"#.utf8))[0]
         try variant.apply(to: settings)

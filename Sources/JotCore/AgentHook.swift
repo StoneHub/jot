@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A bounded, attributable message from a local agent hook. Invalid and incomplete events are ignored.
@@ -45,6 +46,7 @@ public struct AgentHook: Sendable, Equatable {
         self.text = text
         // Only a provider's stable turn identity permits deduplication. Without one, identical
         // words may be a separate turn and must not disappear.
-        self.eventID = turn.map { [source, session, $0, role, ContentHash.sha256(Data(text.utf8))].joined(separator: ":") }
+        let digest = SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        self.eventID = turn.map { [source, session, $0, role, digest].joined(separator: ":") }
     }
 }

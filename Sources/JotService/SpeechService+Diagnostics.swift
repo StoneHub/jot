@@ -2,7 +2,7 @@ import Foundation
 import JotCore
 import JotEngine
 
-/// What `jot diagnostics`, the recovery harness and Models read: performance samples, capture events and model update checks.
+/// What `jot diagnostics` and the recovery harness read: performance samples and capture events.
 /// Counts, timings and state only; transcript and field contents never enter them.
 extension SpeechService {
     /// Diagnostics own their sampler so visible-meter refreshes never consume a job's CPU interval.
@@ -65,23 +65,6 @@ extension SpeechService {
         Task {
             do { _ = try await write.value; library.refreshEvents() }
             catch { notice = "Could not save capture event: \(error.localizedDescription)" }
-        }
-    }
-
-    public func checkModelUpdates() {
-        guard !checkingModels else { return }
-        checkingModels = true
-        let current = modelUpdates
-        modelCheck = Task {
-            let results = await withTaskGroup(of: (Int, ModelUpdate).self) { group in
-                for (index, model) in current.enumerated() { group.addTask { (index, await model.check()) } }
-                var rows: [(Int, ModelUpdate)] = []
-                for await row in group { rows.append(row) }
-                return rows.sorted { $0.0 < $1.0 }.map(\.1)
-            }
-            modelUpdates = results
-            if let data = try? JSONEncoder().encode(results) { UserDefaults.standard.set(data, forKey: JotDefaultsKey.modelUpdateChecks) }
-            checkingModels = false; modelCheck = nil
         }
     }
 }

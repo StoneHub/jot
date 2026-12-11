@@ -35,10 +35,8 @@ public struct SuggestionContext: Sendable {
         }
         groups.sort { Self.start($0[0]) != Self.start($1[0]) ? Self.start($0[0]) < Self.start($1[0]) : $0[0].id < $1[0].id }
         let date = ISO8601DateFormatter()
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         sources = groups.map { group in
             let first = group[0]
-            let revision = Int(ContentHash.sha256((try? encoder.encode(group)) ?? Data()).prefix(12), radix: 16) ?? 1
             let role: String, speaker: String?
             if first.mode == "dictation" { role = "user"; speaker = nil }
             else if let voice = first.speakerID, userVoice[first.sessionID] == voice || first.speakerLabel == UserVoice.label
@@ -50,7 +48,7 @@ public struct SuggestionContext: Sendable {
             return SuggestionSource(id: first.id, kind: first.mode == "dictation" ? "dictation" : "meeting-transcript",
                           role: role, speaker: speaker, origin: "jot", scope: SuggestionSource.Scope(session: first.sessionID),
                           timestamp: date.string(from: first.startedAt.addingTimeInterval(first.startSeconds)),
-                          revision: revision, status: .current, text: group.map(\.text).joined(separator: " "))
+                          text: group.map(\.text).joined(separator: " "))
         }
         members = Dictionary(uniqueKeysWithValues: groups.map { ($0[0].id, $0) })
     }

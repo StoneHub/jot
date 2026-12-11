@@ -35,6 +35,16 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: space.jot.core
     dependencies:
       - package: SQLCipher
+  JotLabCore:
+    type: framework
+    platform: macOS
+    sources: [Sources/JotLabCore]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: space.jot.labcore
+    dependencies:
+      - target: JotCore
   JotEngine:
     type: framework
     platform: macOS
@@ -94,6 +104,7 @@ targets:
         LD_RUNPATH_SEARCH_PATHS: '@executable_path/../Frameworks @executable_path'
     dependencies:
       - target: JotCore
+      - target: JotLabCore
       - target: JotEngine
       - target: JotService
   Jot:
@@ -129,20 +140,15 @@ targets:
       - target: JotService
       - target: JotCLI
         embed: false
-      - target: JotLab
-        embed: false
     postBuildScripts:
       - name: Bundle agent CLI
         script: |
           mkdir -p "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers"
           cp "$BUILT_PRODUCTS_DIR/jot" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/jot"
-          cp "$BUILT_PRODUCTS_DIR/jot-lab" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/jot-lab"
         inputFiles:
           - $(BUILT_PRODUCTS_DIR)/jot
-          - $(BUILT_PRODUCTS_DIR)/jot-lab
         outputFiles:
           - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/jot
-          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/jot-lab
   JotWindowChecks:
     type: tool
     platform: macOS

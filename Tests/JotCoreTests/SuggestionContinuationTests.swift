@@ -22,7 +22,7 @@ final class SuggestionContinuationTests: XCTestCase {
         var middle = target
         middle.before = "Help me summarize where the harbor repo"; middle.after = " Thanks!"
         let source = SuggestionSource(id: "a", kind: "assistant-response", role: "assistant", origin: "claude", scope: .init(),
-                            timestamp: "2026-09-27T11:59:00Z", revision: 1, status: .current, text: "Main has the export fix.")
+                            timestamp: "2026-09-27T11:59:00Z", text: "Main has the export fix.")
         let lines = SuggestionPrompt.request(for: SuggestionRequest(target: middle, sources: [source]), sources: [source]).prompt
             .components(separatedBy: "\n")
         XCTAssertEqual(Array(lines.suffix(5)), [
@@ -40,7 +40,7 @@ final class SuggestionContinuationTests: XCTestCase {
 
     func testTextOnScreenLeadsTheSources() throws {
         let spoken = SuggestionSource(id: "u", kind: "meeting-transcript", role: "unknown", speaker: "speaker 3", origin: "jot",
-                            scope: .init(), timestamp: "2026-09-27T11:58:00Z", revision: 1, status: .current,
+                            scope: .init(), timestamp: "2026-09-27T11:58:00Z",
                             text: "My reply would be ask for the branch list.")
         let screen = ScreenContext.source("A long message from the assistant.", at: Date(timeIntervalSince1970: 1_800_000_000))
         let target = SuggestionTarget(app: "Claude", mode: .reply, purpose: "text-entry", before: "", after: "", requestedAt: "now")

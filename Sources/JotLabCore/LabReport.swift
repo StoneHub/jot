@@ -1,4 +1,5 @@
 import Foundation
+import JotCore
 
 /// A lab run's output files: every variant's rows as JSON, and one self-contained HTML page comparing the variants side by side.
 public enum LabReport {

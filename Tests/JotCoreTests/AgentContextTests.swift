@@ -29,20 +29,19 @@ final class AgentContextTests: XCTestCase {
         let formatter = ISO8601DateFormatter()
         let video = (0..<13).map { index in
             SuggestionSource(id: "video-\(index)", kind: "meeting-transcript", role: "unknown", origin: "jot", scope: SuggestionSource.Scope(session: "s1"),
-                   timestamp: formatter.string(from: now.addingTimeInterval(Double(index) - 120)), revision: 1, status: .current,
+                   timestamp: formatter.string(from: now.addingTimeInterval(Double(index) - 120)),
                    text: "Video sentence \(index), about something else entirely.")
         }
         let target = SuggestionTarget(app: "Codex", mode: .reply, purpose: "agent-prompt", conversation: "c1", before: "", after: "", requestedAt: "now")
-        var input = SuggestionRequest(target: target, sources: video + agent)
-        input.association = .explicitRecentRequest
-        let selected = SourceSelector.select(input, limits: .window).selected
-        XCTAssertEqual(selected.count, SelectionLimits.window.maximumSources)
+        let input = SuggestionRequest(target: target, sources: video + agent)
+        let selected = SourceSelector.select(input).selected
+        XCTAssertEqual(selected.count, SourceSelector.maximumSources)
         XCTAssertTrue(agent.allSatisfy { message in selected.contains { $0.id == message.id } }, "Both turns of the matched conversation survive the bound")
         XCTAssertEqual(selected.filter { $0.kind == "meeting-transcript" }.count, 10, "The newest video sentences fill the rest")
 
         var untargeted = input
         untargeted.target.conversation = nil
-        let untargetedSelection = SourceSelector.select(untargeted, limits: .window).selected
+        let untargetedSelection = SourceSelector.select(untargeted).selected
         XCTAssertEqual(untargetedSelection.filter { $0.kind == AgentContext.kind }.map(\.role), ["user"],
                        "Without a matched conversation, the user's own words still outrank the video, but the assistant turn does not")
         XCTAssertEqual(untargetedSelection.filter { $0.kind == "meeting-transcript" }.count, 11)

@@ -54,8 +54,7 @@ public enum ScreenContext {
 
     public static func source(_ excerpt: String, at date: Date) -> SuggestionSource {
         SuggestionSource(id: "screen", kind: kind, role: "unknown", origin: "accessibility", scope: SuggestionSource.Scope(),
-               timestamp: ISO8601DateFormatter().string(from: date),
-               revision: Int(ContentHash.sha256(excerpt).prefix(12), radix: 16) ?? 1, status: .current, text: excerpt)
+               timestamp: ISO8601DateFormatter().string(from: date), text: excerpt)
     }
 
     private static func collapsed(_ text: String) -> String {

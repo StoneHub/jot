@@ -69,7 +69,7 @@ class OutputPathTests(unittest.TestCase):
         build = Path(cls.build.name)
         source = (ROOT / "Sources/JotLab/main.swift").read_text()
         exact_function = extract_function(source, "prepareOutput")
-        exact_error = (ROOT / "Sources/JotCore/LabError.swift").read_text()
+        exact_error = (ROOT / "Sources/JotLabCore/LabError.swift").read_text()
         harness = build / "main.swift"
         harness.write_text(exact_error + "\n" + exact_function + "\n" + r'''
 do {

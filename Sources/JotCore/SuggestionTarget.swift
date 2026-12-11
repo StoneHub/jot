@@ -1,11 +1,11 @@
 import Foundation
 
-public struct SuggestionTarget: Decodable, Equatable, Sendable {
+public struct SuggestionTarget: Equatable, Sendable {
     public init(app: String, mode: SuggestionMode, purpose: String, project: String? = nil,
-                conversation: String? = nil, cwd: String? = nil, inputRevision: Int = 0,
+                conversation: String? = nil, cwd: String? = nil,
                 before: String, after: String, requestedAt: String, seed: String? = nil, window: String? = nil) {
         self.app = app; self.mode = mode; self.purpose = purpose; self.project = project
-        self.conversation = conversation; self.cwd = cwd; self.inputRevision = inputRevision
+        self.conversation = conversation; self.cwd = cwd
         self.before = before; self.after = after; self.requestedAt = requestedAt
         self.seed = seed; self.window = window
     }
@@ -15,7 +15,6 @@ public struct SuggestionTarget: Decodable, Equatable, Sendable {
     public var project: String?
     public var conversation: String?
     public var cwd: String?
-    public var inputRevision: Int
     public var before: String
     public var after: String
     public var requestedAt: String

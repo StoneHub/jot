@@ -1,6 +1,7 @@
 import Foundation
 import JotCore
 import JotEngine
+import JotLabCore
 import JotService
 
 /// `jot lab`: runs one recording through the real listening path once per recognition run its variants need, then

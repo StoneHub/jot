@@ -90,7 +90,6 @@ struct JotCLI {
     jot settings import <variants.json> <name>
                                        Apply one jot lab variant's settings to the running app
     jot models prepare                 Download/prepare local speech models
-    jot models check                   Check published model revisions (no download)
     jot models unload                  Free the speech models' memory; listening stops first
     jot transcribe-file <path>          Diagnostic file inference; no persistence
     jot mcp                            MCP JSON-RPC over stdio (no TCP)
@@ -131,8 +130,8 @@ struct JotCLI {
             guard args.count == 2 else { throw CLIError.usage("Use: jot notes <session-id>") }
             return (.sessionsNotes, ["sessionID": args[1]])
         case "models":
-            guard args.count == 2, ["prepare", "check", "unload"].contains(args[1]) else { throw CLIError.usage("Use: jot models prepare|check|unload") }
-            return (args[1] == "prepare" ? LocalMethod.modelsPrepare : args[1] == "check" ? .modelsCheck : .modelsUnload, [:])
+            guard args.count == 2, ["prepare", "unload"].contains(args[1]) else { throw CLIError.usage("Use: jot models prepare|unload") }
+            return (args[1] == "prepare" ? LocalMethod.modelsPrepare : .modelsUnload, [:])
         case "transcribe-file":
             guard args.count == 2 else { throw CLIError.usage("Use: jot transcribe-file <path>") }
             let path = URL(fileURLWithPath: (args[1] as NSString).expandingTildeInPath).standardizedFileURL.path

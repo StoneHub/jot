@@ -186,7 +186,6 @@ public enum SuggestionPrompt {
         case "user": author = "from the user"
         case "participant": author = "from \(source.speaker ?? "another participant"), not the user"
         case "assistant": author = "from the assistant, not the user"
-        case "generated": author = "generated text, not the user's words"
         // Jot heard a voice it cannot name: it may be the user speaking, or a video or another person in the room.
         case "unknown" where source.kind == "meeting-transcript":
             author = "from \(source.speaker ?? "an unidentified speaker"), a voice Jot has not identified; it may be the user or someone else"

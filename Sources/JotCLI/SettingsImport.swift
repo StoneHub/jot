@@ -4,8 +4,26 @@ import JotCore
 /// `jot settings import <variants.json> <name>`: applies one lab variant's settings to the running app, one `settings.set`
 /// each, so the app validates and applies them exactly as `jot settings set` does. Reads a variants file or `jot lab`'s output.
 enum SettingsImport {
+    private struct Variant: Decodable {
+        enum Value: Decodable {
+            case bool(Bool), number(Double), text(String)
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.singleValueContainer()
+                if let value = try? container.decode(Bool.self) { self = .bool(value) }
+                else if let value = try? container.decode(Double.self) { self = .number(value) }
+                else { self = .text(try container.decode(String.self)) }
+            }
+        }
+        let name: String
+        let settings: [String: Value]
+    }
+
     static func requests(_ data: Data, variant name: String) throws -> [[String: Any]] {
-        guard let variant = try LabVariant.parse(data).first(where: { $0.name == name }) else {
+        let variants: [Variant]
+        do { variants = try JSONDecoder().decode([Variant].self, from: data) }
+        catch { throw CLIError.usage("The variants file must be a JSON array of {\"name\": …, \"settings\": {…}}: \(error.localizedDescription)") }
+        guard let variant = variants.first(where: { $0.name == name }) else {
             throw CLIError.usage("No variant named \(name) in that file.")
         }
         guard !variant.settings.isEmpty else { throw CLIError.usage("\(name) changes no settings; nothing to import.") }

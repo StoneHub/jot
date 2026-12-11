@@ -33,7 +33,7 @@ class PackagedInstallTests(unittest.TestCase):
         (self.app / 'Contents/MacOS').mkdir(parents=True)
         (self.app / 'Contents/Helpers').mkdir()
         (self.app / 'Contents/MacOS/Jot').write_bytes(b'synthetic packaged executable')
-        for helper in ('jot', 'jot-lab'):
+        for helper in ('jot',):
             (self.app / 'Contents/Helpers' / helper).write_bytes(b'synthetic helper')
         (self.app / 'Contents/Resources').mkdir()
         self.info = dict(CFBundleIdentifier='space.jot.app', CFBundleExecutable='Jot',

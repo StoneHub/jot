@@ -216,7 +216,7 @@ final class SuggestionInteractionTests: XCTestCase {
         let first = try XCTUnwrap(SuggestionDraftSnapshot(value: "fix guard", location: 9, length: 0))
         let edited = try XCTUnwrap(SuggestionDraftSnapshot(value: "add guard", location: 9, length: 0))
         XCTAssertEqual(first.value.count, edited.value.count)
-        XCTAssertNotEqual(first, edited); XCTAssertNotEqual(first.revision, edited.revision)
+        XCTAssertNotEqual(first, edited)
         let selection = try XCTUnwrap(SuggestionDraftSnapshot(value: "fix guard", location: 0, length: 3))
         XCTAssertNotEqual(first, selection)
         XCTAssertEqual(selection.before, ""); XCTAssertEqual(selection.after, " guard")
@@ -257,7 +257,7 @@ final class SuggestionInteractionTests: XCTestCase {
         XCTAssertEqual(preferences.load(), shortcut)
     }
 
-    func testExplicitContextPreservesRolesAndDoesNotChangeCorpusScopeRules() {
+    func testExplicitContextPreservesRolesAndAttribution() {
         let rows = [
             Transcript(id: "d", sessionID: "d", startedAt: Date(), startSeconds: 0, endSeconds: 1, text: "Explain the failing test.", mode: "dictation"),
             Transcript(id: "m", sessionID: "m", startedAt: Date(), startSeconds: 0, endSeconds: 1, text: "I will send it.", mode: "ambient")
@@ -265,9 +265,7 @@ final class SuggestionInteractionTests: XCTestCase {
         let context = SuggestionContext(rows: rows, sessionTitle: "Standup")
         XCTAssertEqual(context.sources.map(\.role), ["user", "unknown"], "An unnamed voice is not assumed to be someone else")
         XCTAssertNil(context.sources[1].speaker)
-        XCTAssertFalse(context.sources.contains { $0.kind == "pinned-selection" })
         let target = SuggestionTarget(app: "Codex", mode: .reply, purpose: "agent-prompt", before: "", after: "", requestedAt: "now")
-        XCTAssertTrue(SourceSelector.select(SuggestionRequest(target: target, sources: context.sources)).selected.isEmpty)
         XCTAssertEqual(SourceSelector.select(context.input(target: target)).selected.count, 2)
         XCTAssertEqual(SuggestionAttribution.line(plan: .reply, selected: context.sources, sessionTitle: "Standup"),
                        "Recent dictation + meeting ‘Standup’")

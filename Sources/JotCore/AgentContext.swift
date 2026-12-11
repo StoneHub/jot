@@ -79,14 +79,13 @@ public final class AgentContext: @unchecked Sendable {
         }
     }
 
-    /// The same messages as suggestion sources. The revision is the message id, since a message never changes.
+    /// The same messages as suggestion sources.
     public func sources(within window: TimeInterval, now: Date = Date()) -> [SuggestionSource] {
         let formatter = ISO8601DateFormatter()
         return messages(within: window, now: now).map { message in
             SuggestionSource(id: message.id, kind: Self.kind, role: message.role, origin: message.source,
                    scope: SuggestionSource.Scope(project: message.cwd, conversation: message.conversation),
-                   timestamp: formatter.string(from: message.receivedAt),
-                   revision: Int(message.id.dropFirst("agent-".count)) ?? 1, status: .current, text: message.text)
+                   timestamp: formatter.string(from: message.receivedAt), text: message.text)
         }
     }
 

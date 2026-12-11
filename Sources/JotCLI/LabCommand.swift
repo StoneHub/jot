@@ -7,7 +7,7 @@ enum LabCommand {
         guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() else { throw CLIError.usage("Cannot locate the jot executable.") }
         let helper = executable.deletingLastPathComponent().appendingPathComponent("jot-lab")
         guard FileManager.default.isExecutableFile(atPath: helper.path) else {
-            throw CLIError.usage("jot lab needs \(helper.path); install a Jot build that includes it.")
+            throw CLIError.usage("jot lab needs a local dev build of jot-lab beside jot (build scheme JotLab).")
         }
         let argv = ([helper.path] + args).map { strdup($0) } + [nil]
         execv(helper.path, argv)
