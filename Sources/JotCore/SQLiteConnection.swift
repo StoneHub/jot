@@ -1,11 +1,34 @@
 import Foundation
 import SQLCipher
 
+/// SQLite statement, row, and VM-step counters captured while query metrics tracing is active.
+/// Tracing is off by default and imposes zero overhead until `beginQueryMetrics()` is called.
+public struct SQLiteQueryMetrics: Sendable, Equatable {
+    public var statements: Int64 = 0
+    public var rowsReturned: Int64 = 0
+    public var fullscanSteps: Int64 = 0
+    public var vmSteps: Int64 = 0
+    public var sqlNanoseconds: Int64 = 0
+
+    public init(statements: Int64 = 0, rowsReturned: Int64 = 0, fullscanSteps: Int64 = 0, vmSteps: Int64 = 0, sqlNanoseconds: Int64 = 0) {
+        self.statements = statements
+        self.rowsReturned = rowsReturned
+        self.fullscanSteps = fullscanSteps
+        self.vmSteps = vmSteps
+        self.sqlNanoseconds = sqlNanoseconds
+    }
+}
+
+private final class QueryMetricsBox {
+    var metrics = SQLiteQueryMetrics()
+}
+
 /// One connection to Jot's database file and the statement helpers TranscriptStore, SpeakerPassStore and PeopleStore share. WAL mode lets several connections use the file at once. Each connection serializes its own use through `locked`.
 /// The key goes first on every connection: SQLCipher reads nothing before it, and a wrong one fails on the first read with "file is not a database". A nil key opens a plaintext file, which only the one-time migration does.
 final class SQLiteConnection: @unchecked Sendable {
     private let lock = NSLock()
     private var handle: OpaquePointer?
+    private var metricsBox: QueryMetricsBox?
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     /// Mutable connections create a user-only file and enable WAL. Inspection connections
@@ -36,8 +59,47 @@ final class SQLiteConnection: @unchecked Sendable {
 
     /// Safe to call twice; every later statement fails.
     func close() {
+        if let handle { sqlite3_trace_v2(handle, 0, nil, nil) }
+        metricsBox = nil
         sqlite3_close(handle)
         handle = nil
+    }
+
+    func beginQueryMetrics() {
+        locked {
+            guard let handle else { return }
+            let box = QueryMetricsBox()
+            metricsBox = box
+            let mask = UInt32(SQLITE_TRACE_PROFILE | SQLITE_TRACE_ROW)
+            let context = Unmanaged.passUnretained(box).toOpaque()
+            sqlite3_trace_v2(handle, mask, { event, context, p, x in
+                guard let context else { return 0 }
+                let box = Unmanaged<QueryMetricsBox>.fromOpaque(context).takeUnretainedValue()
+                if event == UInt32(SQLITE_TRACE_ROW) {
+                    box.metrics.rowsReturned += 1
+                } else if event == UInt32(SQLITE_TRACE_PROFILE) {
+                    box.metrics.statements += 1
+                    if let p {
+                        let stmt = OpaquePointer(p)
+                        box.metrics.fullscanSteps += Int64(sqlite3_stmt_status(stmt, SQLITE_STMTSTATUS_FULLSCAN_STEP, 1))
+                        box.metrics.vmSteps += Int64(sqlite3_stmt_status(stmt, SQLITE_STMTSTATUS_VM_STEP, 1))
+                    }
+                    if let x {
+                        box.metrics.sqlNanoseconds += x.assumingMemoryBound(to: Int64.self).pointee
+                    }
+                }
+                return 0
+            }, context)
+        }
+    }
+
+    func endQueryMetrics() -> SQLiteQueryMetrics {
+        locked {
+            if let handle { sqlite3_trace_v2(handle, 0, nil, nil) }
+            let result = metricsBox?.metrics ?? SQLiteQueryMetrics()
+            metricsBox = nil
+            return result
+        }
     }
 
     func locked<T>(_ work: () throws -> T) rethrows -> T {

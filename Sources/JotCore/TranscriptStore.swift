@@ -13,6 +13,11 @@ public final class TranscriptStore: @unchecked Sendable {
     let key: StoreKey
     public let generation: String
     public var tuningAudioKey: AudioEncryptionKey { .derived(from: key, purpose: "jot.tuning-audio.v1") }
+    /// Protected by `db.locked`: tracks recent `appendWords` batches so incremental recovery windows
+    /// re-evaluate any transcript row that receives word evidence after an earlier read.
+    private var wordMutationGeneration: UInt64 = 0
+    private var recentWordMutations: [(generation: UInt64, ids: Set<String>)] = []
+    private static let maxTrackedWordMutations = 64
 
     static func unsupported(_ version: Int64) -> StoreError {
         .invalid("Saved history is in unsupported format \(version). This version of Jot reads formats 7 through \(Self.format). Your history has been preserved; open it with a compatible version of Jot.")
@@ -57,6 +62,7 @@ public final class TranscriptStore: @unchecked Sendable {
         try connection.transaction {
             try connection.execute(Self.schema)
             try connection.execute(TranscriptChangeFeed.schema)
+            try SessionSummaryRows.prepare(connection)
             if version == 7 {
                 // Rows saved at format 7 join the change feed once, in spoken order. The triggers keep it current from then on.
                 try connection.execute("INSERT INTO transcript_changes(transcript_id) SELECT t.id FROM transcripts t WHERE NOT EXISTS (SELECT 1 FROM transcript_changes c WHERE c.transcript_id = t.id) ORDER BY (t.started_at + t.start_seconds), t.id")
@@ -88,6 +94,7 @@ public final class TranscriptStore: @unchecked Sendable {
         CREATE TABLE IF NOT EXISTS transcripts (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, started_at REAL NOT NULL, start_seconds REAL NOT NULL, end_seconds REAL NOT NULL, text TEXT NOT NULL, speaker_id TEXT, mode TEXT NOT NULL CHECK(mode IN ('ambient','dictation')));
         CREATE INDEX IF NOT EXISTS transcript_absolute_time ON transcripts((started_at + start_seconds) DESC, id DESC);
         CREATE INDEX IF NOT EXISTS transcript_session_time ON transcripts(session_id, (started_at + start_seconds), id);
+        CREATE INDEX IF NOT EXISTS transcript_ambient_end ON transcripts((started_at + end_seconds)) WHERE mode = 'ambient';
         CREATE TABLE IF NOT EXISTS speaker_labels (session_id TEXT NOT NULL, speaker_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id,speaker_id));
         CREATE TABLE IF NOT EXISTS capture_events (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, timestamp REAL NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, duration_seconds REAL CHECK(duration_seconds >= 0));
         CREATE INDEX IF NOT EXISTS capture_event_time ON capture_events(timestamp DESC,id DESC);
@@ -157,6 +164,34 @@ public final class TranscriptStore: @unchecked Sendable {
         try DictationRecoveryRows.recoveryText(db, from: lowerBound, through: upperBound)
     }
 
+    /// Incrementally advances `window` through `upperBound`, scanning only newly changed or boundary-crossing rows.
+    /// Automatically rebuilds in a single indexed query when rows are deleted, relabeled/split, or `upperBound` moves backward.
+    @discardableResult
+    public func updateRecoveryText(_ window: inout RecoveryTextWindow, through upperBound: Date) throws -> String {
+        try db.locked {
+            let ids = wordUpdatedIDsLocked(since: window.lastWordGeneration)
+            return try DictationRecoveryRows.updateWindowLocked(
+                db, window: &window, through: upperBound,
+                wordMutationGeneration: wordMutationGeneration,
+                wordUpdatedIDs: ids
+            )
+        }
+    }
+
+    /// Caller holds `db.locked`. Returns nil if the word-mutation ring overflowed since `since`.
+    private func wordUpdatedIDsLocked(since previousGeneration: UInt64) -> Set<String>? {
+        guard wordMutationGeneration != previousGeneration else { return [] }
+        if wordMutationGeneration < previousGeneration { return nil }
+        if let oldest = recentWordMutations.first?.generation, previousGeneration + 1 < oldest {
+            return nil
+        }
+        var ids = Set<String>()
+        for entry in recentWordMutations where entry.generation > previousGeneration {
+            ids.formUnion(entry.ids)
+        }
+        return ids
+    }
+
     /// Relabels one finished session's ambient rows from one speaker per stored word. A row whose words keep one speaker keeps its id and cleaned text and takes that speaker; a row whose speaker changes inside it is replaced by one row per speaker, each with its words and its share of the cleaned text. Speaker names, the title, and events stay. `speakers` runs without the lock. The plan is written in batches, releasing the lock between them so a reader never waits long: a reader can see a partly relabeled session, but every row is consistent. False when the session has no stored words: it was deleted, or recorded before words were kept.
     @discardableResult
     public func relabelSession(_ id: String, speakers: ([StoredWord]) -> [String?]) throws -> Bool {
@@ -176,7 +211,18 @@ public final class TranscriptStore: @unchecked Sendable {
 
     /// The words one inference block produced, in one transaction. Each word must belong to a saved transcript; positions and start times must ascend within a transcript.
     public func appendWords(_ words: [StoredWord]) throws {
-        try StoredWordRows.append(db, words)
+        guard words.count <= 20_000 else { throw StoreError.invalid("Too many words in one batch") }
+        try StoredWordRows.validate(words)
+        guard !words.isEmpty else { return }
+        let ids = Set(words.map(\.transcriptID))
+        try db.locked {
+            try db.transaction { try StoredWordRows.insert(db, words) }
+            wordMutationGeneration &+= 1
+            recentWordMutations.append((generation: wordMutationGeneration, ids: ids))
+            if recentWordMutations.count > Self.maxTrackedWordMutations {
+                recentWordMutations.removeFirst(recentWordMutations.count - Self.maxTrackedWordMutations)
+            }
+        }
     }
 
     /// Every stored word of one session in time order, the input for regrouping or a later speaker pass.
@@ -291,39 +337,55 @@ public final class TranscriptStore: @unchecked Sendable {
         try db.locked { try rows(where: "WHERE t.id = ?", value: id, limit: 1, offset: 0).first }
     }
 
-    /// Ambient and meeting captures only. Each Fn dictation carries its own session id and belongs in History, not here.
-    public func sessions(limit: Int = 50) throws -> [TranscriptSession] {
-        try db.locked {
-            let stmt = try db.prepare("\(Self.sessionSelect) GROUP BY t.session_id ORDER BY MAX(t.started_at + t.end_seconds) DESC, t.session_id LIMIT ?")
-            defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_int(stmt, 1, Int32(clamp(limit)))
-            var result: [TranscriptSession] = []
-            while true {
-                let status = sqlite3_step(stmt)
-                if status == SQLITE_DONE { break }
-                guard status == SQLITE_ROW else { throw db.error() }
-                result.append(session(from: stmt))
+    /// Reads any existing rows matching `ids` in a single query per batch, returning each unique matching row once in store order.
+    public func read(ids: [String]) throws -> [Transcript] {
+        var seen = Set<String>()
+        let unique = ids.filter { seen.insert($0).inserted }
+        guard !unique.isEmpty else { return [] }
+        return try db.locked {
+            var result: [Transcript] = []
+            let chunkSize = 400
+            var offset = 0
+            while offset < unique.count {
+                let chunk = Array(unique[offset..<min(offset + chunkSize, unique.count)])
+                offset += chunk.count
+                let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                let stmt = try db.prepare("SELECT t.id,t.session_id,t.started_at,t.start_seconds,t.end_seconds,COALESCE(r.text,t.text),t.speaker_id,t.mode,l.name FROM transcripts t LEFT JOIN transcript_readable r ON r.transcript_id=t.id LEFT JOIN speaker_labels l ON t.session_id=l.session_id AND t.speaker_id=l.speaker_id WHERE t.id IN (\(placeholders)) ORDER BY (t.started_at + t.start_seconds) DESC,t.id DESC")
+                defer { sqlite3_finalize(stmt) }
+                for (index, id) in chunk.enumerated() {
+                    db.bind(id, to: Int32(index + 1), in: stmt)
+                }
+                while true {
+                    let status = sqlite3_step(stmt)
+                    if status == SQLITE_DONE { break }
+                    guard status == SQLITE_ROW else { throw db.error() }
+                    result.append(Transcript(id: db.column(stmt, 0)!, sessionID: db.column(stmt, 1)!, startedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2)), startSeconds: sqlite3_column_double(stmt, 3), endSeconds: sqlite3_column_double(stmt, 4), text: db.column(stmt, 5)!, speakerID: db.column(stmt, 6), mode: db.column(stmt, 7)!, speakerLabel: db.column(stmt, 8)))
+                }
+            }
+            if unique.count > chunkSize {
+                result.sort(by: LibraryRows.isNewer)
             }
             return result
         }
     }
 
-    /// One session by id with no list limit, so export still finds a session older than the newest 200. Ambient only, like sessions().
-    public func sessionSummary(id: String) throws -> TranscriptSession? {
-        try db.locked {
-            let stmt = try db.prepare("\(Self.sessionSelect) AND t.session_id = ? GROUP BY t.session_id")
-            defer { sqlite3_finalize(stmt) }
-            db.bind(id, to: 1, in: stmt)
-            let status = sqlite3_step(stmt)
-            if status == SQLITE_DONE { return nil }
-            guard status == SQLITE_ROW else { throw db.error() }
-            return session(from: stmt)
-        }
+    /// Ambient and meeting captures only. Each Fn dictation carries its own session id and belongs in History, not here.
+    public func sessions(limit: Int = 50) throws -> [TranscriptSession] {
+        try SessionSummaryRows.sessions(db, limit: clamp(limit))
     }
 
-    private static let sessionSelect = "SELECT t.session_id, MIN(t.started_at), MAX(t.started_at + t.end_seconds), COUNT(*), s.title FROM transcripts t LEFT JOIN session_titles s ON s.session_id = t.session_id WHERE t.mode = 'ambient'"
-    private func session(from stmt: OpaquePointer) -> TranscriptSession {
-        TranscriptSession(sessionID: db.column(stmt, 0)!, startedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1)), lastTranscriptAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2)), transcriptCount: Int(sqlite3_column_int64(stmt, 3)), title: db.column(stmt, 4))
+    /// One session by id with no list limit, so export still finds a session older than the newest 200. Ambient only, like sessions().
+    public func sessionSummary(id: String) throws -> TranscriptSession? {
+        try SessionSummaryRows.summary(db, id: id)
+    }
+
+    /// Reference full-SQL summary queries over `transcripts`, used by tests to assert exact parity with `session_summaries`.
+    func fullSQLSessions(limit: Int = 50) throws -> [TranscriptSession] {
+        try SessionSummaryRows.fullSQLSessions(db, limit: clamp(limit))
+    }
+
+    func fullSQLSessionSummary(id: String) throws -> TranscriptSession? {
+        try SessionSummaryRows.fullSQLSummary(db, id: id)
     }
 
     /// A title names a session for the Sessions list and export file; an empty title removes it.
@@ -377,7 +439,7 @@ public final class TranscriptStore: @unchecked Sendable {
                 let attempts = try db.prepare("DELETE FROM dictation_attempts WHERE session_id = ?")
                 defer { sqlite3_finalize(attempts) }
                 db.bind(id, to: 1, in: attempts); try db.finish(attempts)
-                for table in ["transcripts", "session_titles", "speaker_labels", "capture_events", "session_speakers", "session_segments"] {
+                for table in ["transcripts", "session_summaries", "session_titles", "speaker_labels", "capture_events", "session_speakers", "session_segments"] {
                     let stmt = try db.prepare("DELETE FROM \(table) WHERE session_id = ?")
                     defer { sqlite3_finalize(stmt) }
                     db.bind(id, to: 1, in: stmt); try db.finish(stmt)
@@ -455,6 +517,12 @@ public final class TranscriptStore: @unchecked Sendable {
     public func usageCounts(from first: String, through last: String) throws -> [String: [String: Int]] {
         try db.locked { try UsageCounterRows.counts(db, days: [first, last]) }
     }
+
+    /// Starts capturing SQLite statement, row, and VM-step counters on this store's connection.
+    public func beginQueryMetrics() { db.beginQueryMetrics() }
+
+    /// Stops capturing query metrics and returns the accumulated counts since `beginQueryMetrics()`.
+    public func endQueryMetrics() -> SQLiteQueryMetrics { db.endQueryMetrics() }
 
     public func metrics() throws -> StoreMetrics {
         try db.locked {
