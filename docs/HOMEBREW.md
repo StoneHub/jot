@@ -32,5 +32,5 @@ Once a release is notarized and stapled (Developer ID certificate for team `N6GP
 To check a cask edit on a Mac:
 
 ```sh
-cd ~/Developer/jot && brew style Casks/jot.rb && brew audit --cask --tap stonehub/jot jot
+cd ~/Developer/Projects/Jot/jot && brew style Casks/jot.rb && brew audit --cask --tap stonehub/jot jot
 ```

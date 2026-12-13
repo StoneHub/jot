@@ -18,16 +18,16 @@ The Worker stores only the counter names in `src/counters.js` and drops any othe
 To set it up on a new Cloudflare account, you need Node 18 or later. Run the steps in two blocks, because the second block needs an id that the first one prints. First, from a Mac:
 
 ```sh
-cd ~/Developer/jot/services/analytics && npx wrangler login
-cd ~/Developer/jot/services/analytics && npx wrangler d1 create jot-analytics
+cd ~/Developer/Projects/Jot/jot/services/analytics && npx wrangler login
+cd ~/Developer/Projects/Jot/jot/services/analytics && npx wrangler d1 create jot-analytics
 ```
 
 Put the `database_id` it prints into `wrangler.toml`, replacing the current one. Then run:
 
 ```sh
-cd ~/Developer/jot/services/analytics && npx wrangler d1 execute jot-analytics --remote --yes --command "$(grep -v '^--' schema.sql)"
-cd ~/Developer/jot/services/analytics && npx wrangler d1 execute jot-analytics --remote --command "SELECT name FROM sqlite_master WHERE type='table'"
-cd ~/Developer/jot/services/analytics && npx wrangler deploy
+cd ~/Developer/Projects/Jot/jot/services/analytics && npx wrangler d1 execute jot-analytics --remote --yes --command "$(grep -v '^--' schema.sql)"
+cd ~/Developer/Projects/Jot/jot/services/analytics && npx wrangler d1 execute jot-analytics --remote --command "SELECT name FROM sqlite_master WHERE type='table'"
+cd ~/Developer/Projects/Jot/jot/services/analytics && npx wrangler deploy
 ```
 
 The second line should list `usage` and `reports`. The deploy prints the Worker's `https://jot-analytics.<account>.workers.dev` URL. Set `UsageReport.endpoint` to that URL plus `/v1/usage`.
@@ -41,7 +41,7 @@ Free-plan limits (100,000 Worker requests and 100,000 D1 row writes a day at the
 ## Look at the numbers
 
 ```sh
-cd ~/Developer/jot/services/analytics && node readout.mjs
+cd ~/Developer/Projects/Jot/jot/services/analytics && node readout.mjs
 ```
 
 `readout.mjs` reads the last 14 days (pass a number for another window) and prints Macs per day, versions, and what the counters say about dictation, insertion, cleanup, Fix typos and suggestions. It only reads, through `wrangler d1 execute --remote`, so it needs the account login. A Mac reports a day once that day has finished locally, so today never shows.
@@ -49,7 +49,7 @@ cd ~/Developer/jot/services/analytics && node readout.mjs
 For a question the readout does not answer, query D1 directly:
 
 ```sh
-cd ~/Developer/jot/services/analytics && npx wrangler d1 execute jot-analytics --remote --command "SELECT name, SUM(count) AS total FROM usage WHERE day >= date('now','-7 days') GROUP BY name ORDER BY total DESC"
+cd ~/Developer/Projects/Jot/jot/services/analytics && npx wrangler d1 execute jot-analytics --remote --command "SELECT name, SUM(count) AS total FROM usage WHERE day >= date('now','-7 days') GROUP BY name ORDER BY total DESC"
 ```
 
 ## Test

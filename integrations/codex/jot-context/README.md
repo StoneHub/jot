@@ -14,10 +14,10 @@ For a local checkout without a configured plugin marketplace, put the following 
 {
   "hooks": {
     "UserPromptSubmit": [
-      {"hooks": [{"type": "command", "command": "bash \"$HOME/Developer/GitRepos/jot/integrations/codex/jot-context/hooks/send-to-jot.sh\"", "timeout": 3}]}
+      {"hooks": [{"type": "command", "command": "bash \"$HOME/Developer/Projects/Jot/jot/integrations/codex/jot-context/hooks/send-to-jot.sh\"", "timeout": 3}]}
     ],
     "Stop": [
-      {"hooks": [{"type": "command", "command": "bash \"$HOME/Developer/GitRepos/jot/integrations/codex/jot-context/hooks/send-to-jot.sh\"", "timeout": 3}]}
+      {"hooks": [{"type": "command", "command": "bash \"$HOME/Developer/Projects/Jot/jot/integrations/codex/jot-context/hooks/send-to-jot.sh\"", "timeout": 3}]}
     ]
   }
 }
