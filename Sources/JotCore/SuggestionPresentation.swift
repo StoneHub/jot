@@ -15,14 +15,16 @@ public enum SuggestionPresentation: Equatable, Sendable {
     /// The model result reviewed against the field it was made for. `before` is the text before the cursor, or before
     /// the seed for a draft; `context` is the screen excerpt the request used.
     public static func decide(_ result: ModelCallResult, mode: SuggestionMode, singleLine: Bool, draft: SuggestionDraftSnapshot,
-                              before: String, seed: SuggestionSeed?, placeholder: String?, context: String?) -> SuggestionPresentation {
+                              before: String, seed: SuggestionSeed?, placeholder: String?, context: String?,
+                              nonUserSources: [String] = []) -> SuggestionPresentation {
         switch result {
         case .output(let raw):
             switch SuggestionOutput.process(raw, mode: mode, singleLine: singleLine) {
             case .suggestion(let output):
                 let text = mode == .continuation ? SuggestionOutput.continuation(output, before: before) : output
                 let review = text.isEmpty ? .unchanged : SuggestionOutput.review(text, draft: draft, seed: seed?.text,
-                                                                                 placeholder: placeholder, context: context)
+                                                                                 placeholder: placeholder, context: context,
+                                                                                 nonUserSources: nonUserSources)
                 switch review {
                 case .accept:
                     let (title, action) = labels(mode: mode, seed: seed)
@@ -60,6 +62,61 @@ public enum SuggestionPresentation: Equatable, Sendable {
         case .continuation: return .notice(text: "No suggestion: Jot has nothing from the last few minutes to continue from.",
                                            reason: "no-context")
         case .draft: return nil
+        }
+    }
+
+    /// Bounded local reply pipeline:
+    /// 1. Abstains immediately without calling the model when sources contain only assistant messages.
+    /// 2. Generates one candidate reply and applies output processing plus screen/assistant echo checks.
+    /// 3. If a candidate survives review, runs one compact `YES`/`NO` grounding check against the user
+    ///    and meeting statements; abstains cleanly when not grounded.
+    public static func generateReply(
+        input: SuggestionRequest,
+        sources: [SuggestionSource],
+        singleLine: Bool,
+        draft: SuggestionDraftSnapshot,
+        placeholder: String?,
+        context: String?,
+        generator: ModelCallGate.Generator
+    ) async throws -> SuggestionPresentation {
+        guard SuggestionPrompt.hasReplyGroundingSource(sources) else {
+            return .notice(text: "No suggestion from this context.", reason: "no-user-context")
+        }
+        let request = SuggestionPrompt.request(for: input, sources: sources)
+        let raw = try await generator(request)
+        try Task.checkCancellation()
+        let assistantTexts = sources.filter { $0.role == "assistant" }.map(\.text)
+        let initial = decide(.output(raw), mode: .reply, singleLine: singleLine, draft: draft,
+                             before: input.target.before, seed: nil, placeholder: placeholder,
+                             context: context, nonUserSources: assistantTexts)
+        guard case .card(let candidate, _, _) = initial else { return initial }
+        let verifyRequest = SuggestionPrompt.groundingRequest(candidate: candidate, for: input, sources: sources)
+        let verdict: String
+        do {
+            verdict = try await generator(verifyRequest)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let unavailable as ModelUnavailable {
+            throw unavailable
+        } catch {
+            return .notice(text: "No suggestion from this context.", reason: "ungrounded-reply")
+        }
+        try Task.checkCancellation()
+        guard SuggestionPrompt.isGroundedVerdict(verdict) else {
+            return .notice(text: "No suggestion from this context.", reason: "ungrounded-reply")
+        }
+        return initial
+    }
+
+    /// Maps a `ModelCallGate.Outcome<SuggestionPresentation>` back to the presentation to display.
+    public static func from(_ outcome: ModelCallGate.Outcome<SuggestionPresentation>) -> SuggestionPresentation {
+        switch outcome {
+        case .value(let presentation): return presentation
+        case .unavailable: return .notice(text: "No suggestion: the model is unavailable.", reason: "model-unavailable")
+        case .timedOut: return .notice(text: "No suggestion: the model took too long.", reason: "timed-out")
+        case .blocked: return .notice(text: "No suggestion: the previous request is still ending.", reason: "blocked")
+        case .failed: return .notice(text: "No suggestion: the model could not complete the request.", reason: "model-failed")
+        case .cancelled: return .dismiss
         }
     }
 
