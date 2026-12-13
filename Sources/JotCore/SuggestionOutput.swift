@@ -56,8 +56,10 @@ public enum SuggestionOutput {
     }
 
     /// Checks after processing that catch outputs that look valid but are not a useful new input.
+    /// `nonUserSources` holds assistant messages (in addition to `context`, the visible screen excerpt)
+    /// that a reply must never echo back verbatim.
     public static func review(_ text: String, draft: SuggestionDraftSnapshot, seed: String?, placeholder: String?,
-                              context: String?) -> Review {
+                              context: String?, nonUserSources: [String] = []) -> Review {
         let candidate = FieldHint.normalized(text)
         if candidate == FieldHint.normalized(draft.value) || seed.map({ FieldHint.normalized($0) == candidate }) == true {
             return .unchanged
@@ -69,16 +71,23 @@ public enum SuggestionOutput {
             return .restatesHint
         }
         if let context, copies(text, context: context, seed: seed) { return .copiesContext }
+        if seed == nil, nonUserSources.contains(where: { copies(text, context: $0, seed: nil) }) { return .copiesContext }
         return .accept
     }
 
-    /// A reply copies the screen when it is a verbatim run of it. A draft's own notes may be on screen, and a rewrite may
-    /// restore a word shown there, so a draft copies only when its words are mostly not the notes' and its wording is
-    /// on screen, verbatim or lightly edited.
+    /// A reply copies the screen or an assistant message when it is a verbatim run of it, or echoes a
+    /// question asked there. A draft's own notes may be on screen, and a rewrite may restore a word shown
+    /// there, so a draft copies only when its words are mostly not the notes' and its wording is on screen,
+    /// verbatim or lightly edited.
     static func copies(_ text: String, context: String, seed: String?) -> Bool {
         let candidate = FieldHint.normalized(text)
-        let verbatim = candidate.count >= 24 && FieldHint.normalized(context).contains(candidate)
-        guard let seed else { return verbatim }
+        let normalizedContext = FieldHint.normalized(context)
+        let verbatim = candidate.count >= 24 && normalizedContext.contains(candidate)
+        let echoedQuestion = seed == nil
+            && text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?")
+            && words(text).count >= 3
+            && normalizedContext.contains(candidate)
+        guard let seed else { return verbatim || echoedQuestion }
         let textWords = words(text), textRuns = runs(textWords)
         let shown = Set(runs(words(context))), notes = Set(words(seed))
         let mostlyShown = textRuns.count >= 3 && textRuns.filter(shown.contains).count * 2 >= textRuns.count

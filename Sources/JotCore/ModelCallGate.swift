@@ -17,18 +17,42 @@ public final class ModelCallGate {
         self.deadline = deadline
     }
 
+    public enum Outcome<Value: Sendable>: Sendable {
+        case value(Value)
+        case unavailable(String)
+        case failed
+        case timedOut
+        case cancelled
+        case blocked
+    }
+
     /// `deadline` overrides the gate's own for one request, such as a longer draft.
     public func call(_ request: ModelRequest, deadline: Duration? = nil, generator: @escaping Generator) async -> ModelCallResult {
+        switch await run(deadline: deadline, operation: { try await generator(request) }) {
+        case .value(let raw): return .output(raw)
+        case .unavailable(let reason): return .unavailable(reason)
+        case .failed: return .failed
+        case .timedOut: return .timedOut
+        case .cancelled: return .cancelled
+        case .blocked: return .blocked
+        }
+    }
+
+    /// Runs a bounded model operation (one request, or a reply generation plus its grounding check) under one
+    /// shared deadline and cancellation handle.
+    public func run<Value: Sendable>(deadline: Duration? = nil,
+                                     operation: @escaping @Sendable () async throws -> Value) async -> Outcome<Value> {
         guard !Task.isCancelled else { return .cancelled }
         guard !outstanding else { return .blocked }
         outstanding = true
         let deadline = deadline ?? self.deadline
         return await withCheckedContinuation { continuation in
             let completion = OneShotCompletion(continuation)
-            let generation = Task.detached(priority: .userInitiated) { try await generator(request) }
+            let generation = Task.detached(priority: .userInitiated) { try await operation() }
             let work = Task {
-                let result: ModelCallResult
-                do { result = .output(try await generation.value) }
+                let result: Outcome<Value>
+                do { result = .value(try await generation.value) }
+                catch is CancellationError { result = .cancelled }
                 catch let error as ModelUnavailable { result = .unavailable(error.reason) }
                 catch { result = .failed }
                 outstanding = false

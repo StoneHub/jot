@@ -17,10 +17,19 @@ public enum SourceSelector {
             source.kind == ScreenContext.kind
                 || (source.scope.conversation != nil && source.scope.conversation == input.target.conversation)
         }
+        var reasons: [String: ExclusionReason] = [:]
+        let eligible = input.sources.filter { source in
+            if let sourceProject = source.scope.project, let targetProject = input.target.project,
+               sourceProject != targetProject {
+                reasons[source.id] = .unrelatedScope
+                return false
+            }
+            return true
+        }
         let query = HeardSpeech.Terms(([input.target.before, input.target.after, input.target.seed ?? ""]
-            + input.sources.filter(ownContext).map(\.text)).joined(separator: " "))
+            + eligible.filter(ownContext).map(\.text)).joined(separator: " "))
         struct Ranked { let offset: Int; let source: SuggestionSource; let ownContext: Bool; let own: Bool; let relevance: Int }
-        let ranked = input.sources.enumerated().map { offset, source -> Ranked in
+        let ranked = eligible.enumerated().map { offset, source -> Ranked in
             // One shared word is noise ("until", "tonight"); two, or a shared run, says the source is about the same thing.
             let shared = HeardSpeech.Terms(source.text).shared(with: query)
             let relevance = shared.words >= 2 || shared.runs > 0 ? shared.words + 2 * shared.runs : 0
@@ -33,7 +42,6 @@ public enum SourceSelector {
             if a.source.timestamp != b.source.timestamp { return a.source.timestamp > b.source.timestamp }
             return a.offset < b.offset
         }.map(\.source)
-        var reasons: [String: ExclusionReason] = [:]
         var kept: Set<String> = []
         var bytes = 0
         for source in ranked {

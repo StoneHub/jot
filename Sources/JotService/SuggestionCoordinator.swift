@@ -241,19 +241,42 @@ final class SuggestionCoordinator {
                     self.agentLatestID = agentSources.last?.id
                 }
                 self.rows = Array(Dictionary(uniqueKeysWithValues: ((context?.rows(for: selected) ?? []) + (self.usedHeard ? heard?.rows ?? [] : [])).map { ($0.id, $0) }).values)
-                // A reply needs something to answer. A continuation needs something to draw on: with only the user's text,
-                // the on-device model invents what comes next.
+                // A reply needs something to answer, and at least one non-assistant source to ground it.
+                // A continuation needs something to draw on: with only the user's text, the on-device model invents what comes next.
                 if selected.isEmpty && self.refuseMissingContext(for: mode) { return }
+                if mode == .reply && !SuggestionPrompt.hasReplyGroundingSource(selected) {
+                    self.showNotice("No suggestion from this context.", reason: "no-user-context"); return
+                }
                 // The conversation id ranked the sources; it is an opaque session id and says nothing to the model.
                 var prompted = input; prompted.target.conversation = nil
-                let request = SuggestionPrompt.request(for: prompted, sources: selected)
                 let deadline = Self.deadline(for: mode)
                 self.updateReceipt {
                     $0.deadlineMilliseconds = mode == .reply ? 3_000 : 8_000
                     $0.generationStartedAt = Date()
                 }
                 let model = self.model
-                let result = await self.gate.call(request, deadline: deadline) { try await model.generate($0) }
+                let singleLine = field.role != kAXTextAreaRole
+                let presentation: SuggestionPresentation
+                if mode == .reply {
+                    let replyPrompted = prompted
+                    let replySelected = selected
+                    let replyDraft = field.draft
+                    let replyPlaceholder = field.placeholder
+                    let replyExcerpt = excerpt
+                    let outcome = await self.gate.run(deadline: deadline) {
+                        try await SuggestionPresentation.generateReply(
+                            input: replyPrompted, sources: replySelected, singleLine: singleLine,
+                            draft: replyDraft, placeholder: replyPlaceholder, context: replyExcerpt
+                        ) { try await model.generate($0) }
+                    }
+                    presentation = SuggestionPresentation.from(outcome)
+                } else {
+                    let request = SuggestionPrompt.request(for: prompted, sources: selected)
+                    let result = await self.gate.call(request, deadline: deadline) { try await model.generate($0) }
+                    presentation = SuggestionPresentation.decide(result, mode: mode, singleLine: singleLine,
+                                                                 draft: field.draft, before: before, seed: self.seed,
+                                                                 placeholder: field.placeholder, context: excerpt)
+                }
                 guard await self.isCurrent(token, field: field) else { return }
                 self.updateReceipt { receipt in
                     if let began = receipt.generationStartedAt {
@@ -269,8 +292,7 @@ final class SuggestionCoordinator {
                         self.dismiss(action: .sourcesChanged); self.reason = "sources-changed"; self.notice("Suggestion dismissed because its sources changed."); return
                     }
                 }
-                self.present(result, mode: mode, plan: plan, field: field, before: before, excerpt: excerpt,
-                             selected: selected, sessionTitle: context?.sessionTitle)
+                self.present(presentation, plan: plan, selected: selected, sessionTitle: context?.sessionTitle)
             } catch {
                 guard token == self.generation else { return }
                 self.showNotice("No suggestion: local context could not be read.", reason: "context-unreadable")
@@ -280,11 +302,8 @@ final class SuggestionCoordinator {
 
     /// Shows a model result: the card when the output survives review, otherwise the notice that says why not.
     /// `SuggestionPresentation` decides which; this applies it.
-    private func present(_ result: ModelCallResult, mode: SuggestionMode, plan: SuggestionPlan, field: DictationInput.SuggestionField,
-                         before: String, excerpt: String?, selected: [SuggestionSource], sessionTitle: String?) {
-        let presentation = SuggestionPresentation.decide(result, mode: mode, singleLine: field.role != kAXTextAreaRole,
-                                                         draft: field.draft, before: before, seed: seed,
-                                                         placeholder: field.placeholder, context: excerpt)
+    private func present(_ presentation: SuggestionPresentation, plan: SuggestionPlan,
+                         selected: [SuggestionSource], sessionTitle: String?) {
         switch presentation {
         case .card(let text, let title, let action):
             candidate = text; outcome = "ready"

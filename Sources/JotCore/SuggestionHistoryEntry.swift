@@ -12,10 +12,10 @@ public struct SuggestionHistoryEntry: Codable, Sendable, Equatable {
         case inserted, insertionUnverified, insertionCancelled
     }
     public enum Reason: String, Codable, Sendable {
-        case noContext, needsNotes, refused, unsupportedField, unreadableField, contextUnreadable
+        case noContext, noUserContext, needsNotes, refused, unsupportedField, unreadableField, contextUnreadable
         case modelAbstained, emptyOutput, rejectedOutput, mixedAbstainMarker, controlCharacters
         case multilineSingleLineField, multilineShellCommand, multipleParagraphs
-        case copiesContext, unchanged, restatesHint, sourcesChanged, targetChanged
+        case copiesContext, unchanged, restatesHint, ungroundedReply, sourcesChanged, targetChanged
         case modelUnavailable, modelTimedOut, modelBusy, modelFailed
         case insertionUnverified, insertionCancelled, selectionUnavailable
 
@@ -23,6 +23,7 @@ public struct SuggestionHistoryEntry: Codable, Sendable, Equatable {
         public init(code: String) {
             switch code {
             case "no-context": self = .noContext
+            case "no-user-context": self = .noUserContext
             case "needs-notes": self = .needsNotes
             case "refused": self = .refused
             case "unsupported-field": self = .unsupportedField
@@ -38,6 +39,7 @@ public struct SuggestionHistoryEntry: Codable, Sendable, Equatable {
             case "copies-context": self = .copiesContext
             case "unchanged": self = .unchanged
             case "restates-hint": self = .restatesHint
+            case "ungrounded-reply": self = .ungroundedReply
             case "sources-changed": self = .sourcesChanged
             case "target-changed": self = .targetChanged
             case "model-unavailable": self = .modelUnavailable
