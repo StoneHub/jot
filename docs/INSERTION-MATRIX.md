@@ -39,7 +39,7 @@ contents are never written to the report.
 On the Mac, from the commit you mean to release:
 
 ```sh
-cd ~/Developer/jot && python3 scripts/insertion_matrix.py --electron com.microsoft.VSCode --electron-new n
+cd ~/Developer/Projects/Jot/jot && python3 scripts/insertion_matrix.py --electron com.microsoft.VSCode --electron-new n
 ```
 
 The script builds `JotRecoveryChecks`, runs `--insertion-matrix`, prints the table, and writes

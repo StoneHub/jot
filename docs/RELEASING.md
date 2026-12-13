@@ -36,7 +36,7 @@ Done once, on the Mac that cuts releases, by the Account Holder of team `N6GPP46
 Run the [insertion matrix](INSERTION-MATRIX.md) on the commit you are releasing. It opens TextEdit, Safari and Terminal, inserts one fixed phrase with the app's own delivery code, checks that a password field refuses it, and writes the proof `release.py` reads:
 
 ```sh
-cd ~/Developer/jot && python3 scripts/insertion_matrix.py --electron com.microsoft.VSCode --electron-new n
+cd ~/Developer/Projects/Jot/jot && python3 scripts/insertion_matrix.py --electron com.microsoft.VSCode --electron-new n
 ```
 
 ## Local pre-releases
