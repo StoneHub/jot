@@ -1,8 +1,8 @@
 # Jot's Homebrew cask. It lives in the app's repository, so this repository is also the tap; see docs/HOMEBREW.md.
 # scripts/release.py rewrites version and sha256 in each release commit, so the cask always names the newest ZIP.
 cask "jot" do
-  version "0.3.8"
-  sha256 "7bc68dc841ba9ba85b66201cf7f3f1204c1cb959596c45327ef619a39f5d11bd"
+  version "0.3.9"
+  sha256 "1c5278a664b313ab0ae1ef4d7a788d61de7295c72c57de053c42f9503b38f243"
 
   url "https://github.com/StoneHub/jot/releases/download/v#{version}/Jot-#{version}.zip"
   name "Jot"
