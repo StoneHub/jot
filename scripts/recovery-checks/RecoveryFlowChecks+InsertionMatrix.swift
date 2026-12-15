@@ -96,10 +96,12 @@ extension RecoveryFlowChecks {
                     print("\(target): opening…")
                     report.rows.append(await check(target, electron: electron.map { (bundle: $0, new: electronNew) }, phrase: phrase, pages: pages))
                 }
+                // A focused password field can hold Safari in front even after Terminal activates.
+                if target == "password" { closePage(pages.password) }
                 let row = report.rows[report.rows.count - 1]
                 print("\(target): \(row.result)\(row.note.map { " (\($0))" } ?? "")")
             }
-            cleanUp()
+            cleanUp(pages)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(report).write(to: URL(fileURLWithPath: out))
@@ -121,8 +123,15 @@ extension RecoveryFlowChecks {
                 DictationInput.wakeAccessibility(app.processIdentifier)
                 let input = DictationInput(onStart: {}, onStop: { _ in })
                 dictation = input
-                let want: Want = target == "password" ? .secure : target == "electron" ? .anyEditable : .textArea
-                let captured = await capture(input, app: app, want: want, timeout: target == "electron" ? 45 : 15)
+                let want: Want
+                switch target {
+                case "password": want = .secure
+                case "electron" where electron?.bundle == "com.microsoft.VSCode" && electron?.new == "n":
+                    want = .newCodeEditor
+                case "electron": want = .anyEditable
+                default: want = .textArea
+                }
+                let captured = await capture(input, app: app, want: want, timeout: target == "electron" ? 45 : target == "safari" ? 30 : 15)
                 switch captured {
                 case .refused(let role, let subrole):
                     row.role = role; row.subrole = subrole
@@ -178,7 +187,7 @@ extension RecoveryFlowChecks {
 
         /// The kind of field a row waits for. TextEdit, the Safari textarea and Terminal focus a text area; Safari starts
         /// in its address bar, a text field, and TextEdit may show its Open panel first, so a text field is not enough.
-        enum Want { case textArea, secure, anyEditable }
+        enum Want { case textArea, secure, anyEditable, newCodeEditor }
 
         /// Waits until the app is in front and the same field of the wanted kind has kept focus for about a second, then
         /// captures it as the app does at a key press. Capturing while a window or page is still settling loses the target
@@ -218,6 +227,12 @@ extension RecoveryFlowChecks {
                     switch want {
                     case .secure: wanted = secure
                     case .textArea: wanted = !secure && role == kAXTextAreaRole
+                    case .newCodeEditor:
+                        // A fresh VS Code profile can focus agent chat instead of a new document.
+                        // Never type the fixture into a chat or into an existing draft.
+                        let label = DictationInput.stringAttribute(field, kAXDescriptionAttribute) ?? ""
+                        wanted = !secure && role == kAXTextAreaRole && label.hasPrefix("Untitled-")
+                            && ["", "\n"].contains(DictationInput.stringAttribute(field, kAXValueAttribute) ?? "unreadable")
                     case .anyEditable: wanted = !secure && [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole].contains(role ?? "")
                     }
                     if wanted, let held = previous, CFEqual(held, field) { steady += 1 } else { steady = wanted ? 1 : 0 }
@@ -332,6 +347,9 @@ extension RecoveryFlowChecks {
                     DictationInput.wakeAccessibility(app.processIdentifier)
                     try osascript("tell application id \"\(electron.bundle)\" to activate")
                     Thread.sleep(forTimeInterval: 1.5)
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier else {
+                        throw Failure.timeout("The Electron app was not in front for its new document shortcut.")
+                    }
                     try osascript("tell application \"System Events\" to keystroke \"\(key)\" using command down")
                     print("electron: sent Command-\(key.uppercased()) to \(name) for a fresh field; waiting up to 45 s for it to be focused…")
                 } else {
@@ -347,13 +365,19 @@ extension RecoveryFlowChecks {
 
         /// Closes what the matrix opened: the TextEdit document, the Safari tabs and the Terminal window. Best effort; the
         /// Electron field keeps the phrase, which the report says to remove.
-        static func cleanUp() {
+        static func closePage(_ page: URL) {
+            try? osascript("tell application \"Safari\"", "repeat with w in windows", "repeat with t in (tabs of w)", "try",
+                           "if URL of t ends with \"/\(page.deletingLastPathComponent().lastPathComponent)/\(page.lastPathComponent)\" then close t",
+                           "end try", "end repeat", "end repeat", "end tell")
+        }
+
+        static func cleanUp(_ pages: Pages) {
             try? osascript("tell application \"TextEdit\"",
                            "close (every document whose text contains \"\(windowTitle)\") saving no",
                            "try", "close (every document whose text is \"\" and path is missing value) saving no", "end try",
                            "end tell")
-            try? osascript("tell application \"Safari\"", "repeat with w in windows", "repeat with t in (tabs of w)", "try",
-                           "if URL of t contains \"jot-insertion-matrix\" then close t", "end try", "end repeat", "end repeat", "end tell")
+            closePage(pages.textarea)
+            closePage(pages.password)
             try? osascript("tell application \"Terminal\"", "repeat with w in windows", "try",
                            "if custom title of selected tab of w is \"\(windowTitle)\" then close w", "end try", "end repeat", "end tell")
         }
@@ -376,6 +400,10 @@ extension RecoveryFlowChecks {
         static func shell(_ executable: String, _ arguments: [String]) throws {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executable)
+            // An Electron-hosted terminal may otherwise start VS Code as a Node process.
+            var environment = ProcessInfo.processInfo.environment
+            environment.removeValue(forKey: "ELECTRON_RUN_AS_NODE")
+            process.environment = environment
             process.arguments = arguments
             let errors = Pipe()
             process.standardOutput = FileHandle.nullDevice
