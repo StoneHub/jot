@@ -103,12 +103,19 @@ public final class JotSettings: @unchecked Sendable {
     ]
 
     public let defaults: UserDefaults
+    private let now: @Sendable () -> Date
+    private let calendar: @Sendable () -> Calendar
+    private let usageLock = NSRecursiveLock()
 
     /// The app's settings. The first use carries an earlier tuning blob over and applies this build's resets.
     public static let standard = JotSettings(defaults: .standard)
 
-    public init(defaults: UserDefaults) {
+    public init(defaults: UserDefaults,
+                now: @escaping @Sendable () -> Date = { Date() },
+                calendar: @escaping @Sendable () -> Calendar = { .current }) {
         self.defaults = defaults
+        self.now = now
+        self.calendar = calendar
         migrateTuningBlob()
         applyRevisions()
     }
@@ -164,7 +171,22 @@ public final class JotSettings: @unchecked Sendable {
     /// Saves a value, bounded to what the setting accepts. The code default removes the key instead.
     public func set(_ key: String, _ value: Bool) {
         guard case .bool(let fallback)? = Self.definition(key)?.kind else { preconditionFailure("\(key) is not a Bool setting") }
+        // Counters have day granularity: never send even part of a day that included an opt-out.
+        // Advance before re-enabling so the reporter cannot observe consent with an old cutoff.
+        if key == JotDefaultsKey.shareUsage, !value || !bool(key) {
+            markUsageThrough(TranscriptStore.usageDay(now(), calendar: calendar()))
+        }
         store(key, value, isDefault: value == fallback)
+    }
+
+    @discardableResult
+    func markUsageThrough(_ day: String) -> Bool {
+        usageLock.withLock {
+            let key = JotDefaultsKey.usageReportedThrough
+            if let existing = defaults.object(forKey: key) as? String, existing >= day { return false }
+            defaults.set(day, forKey: key)
+            return true
+        }
     }
 
     /// A choice setting takes the nearest choice, so what is saved is always a value `int()` reads back.
@@ -198,7 +220,11 @@ public final class JotSettings: @unchecked Sendable {
 
     /// Back to the code default, and following it from now on.
     public func reset(_ key: String) throws {
-        guard Self.definition(key) != nil else { throw JotSettingsError.unknown(key) }
+        guard let definition = Self.definition(key) else { throw JotSettingsError.unknown(key) }
+        if key == JotDefaultsKey.shareUsage, case .bool(let fallback) = definition.kind {
+            set(key, fallback)
+            return
+        }
         defaults.removeObject(forKey: key)
     }
 
@@ -267,7 +293,10 @@ public final class JotSettings: @unchecked Sendable {
         // Before settings had revisions, every change was saved even when it put a setting back to its default. Those keys go, so the setting follows its default again.
         if last == 0 { removeKeysHoldingDefaults() }
         for number in (last + 1)...revision {
-            for key in resets[number] ?? [] { defaults.removeObject(forKey: key) }
+            for key in resets[number] ?? [] {
+                if Self.definition(key) != nil { try? reset(key) }
+                else { defaults.removeObject(forKey: key) } // Also clear obsolete preferences.
+            }
         }
         defaults.set(revision, forKey: Self.revisionKey)
     }

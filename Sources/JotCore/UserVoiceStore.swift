@@ -1,8 +1,7 @@
 import Darwin
 import Foundation
-import SQLCipher
 
-/// The user's own voice, kept in the encrypted transcripts database on a connection of its own. Forgetting deletes
+/// The user's own voice, kept in the encrypted transcripts database on the store's shared connection. Forgetting deletes
 /// the row; labels already written into sessions stay. Pre-upgrade installs migrate `you.json` once on first launch.
 public final class UserVoiceStore: @unchecked Sendable {
     public enum LegacyMigration: Equatable, Sendable {
@@ -12,11 +11,11 @@ public final class UserVoiceStore: @unchecked Sendable {
     }
 
     public static let fileName = "you.json"
-    private let db: SQLiteConnection
+    let db: SQLiteConnection
 
-    /// Opens after `store`, which created the `user_voice` table.
+    /// Shares `store`'s connection after `store` created the `user_voice` table.
     public init(sharing store: TranscriptStore) throws {
-        db = try SQLiteConnection(url: store.databaseURL, key: store.key)
+        db = store.db
     }
 
     public func load() -> UserVoice? {
@@ -95,33 +94,30 @@ public final class UserVoiceStore: @unchecked Sendable {
     }
 
     private func loadLocked() throws -> UserVoice? {
-        let stmt = try db.prepare("SELECT embedding,sample_count,held_seconds,updated_at FROM user_voice WHERE singleton = 1")
-        defer { sqlite3_finalize(stmt) }
-        let status = sqlite3_step(stmt)
-        if status == SQLITE_DONE { return nil }
-        guard status == SQLITE_ROW else { throw db.error() }
-        let embedding = SpeakerPassStore.floats(db.blob(stmt, 0))
-        let sampleCount = Int(sqlite3_column_int64(stmt, 1))
-        let heldSeconds = sqlite3_column_double(stmt, 2)
-        let updatedAt = Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3))
-        guard sampleCount >= 1, heldSeconds >= 0, PeopleMatcher.normalized(embedding) != nil else { return nil }
-        return UserVoice(embedding: embedding, sampleCount: sampleCount, heldSeconds: heldSeconds, updatedAt: updatedAt)
+        guard let loaded = try db.queryOne("SELECT embedding,sample_count,held_seconds,updated_at FROM user_voice WHERE singleton = 1", map: { row -> UserVoice? in
+            let embedding = SpeakerPassStore.floats(try row.blob(0))
+            let sampleCount = try row.int(1)
+            let heldSeconds = try row.double(2)
+            let updatedAt = try row.date(3)
+            guard sampleCount >= 1, heldSeconds >= 0, PeopleMatcher.normalized(embedding) != nil else { return nil }
+            return UserVoice(embedding: embedding, sampleCount: sampleCount, heldSeconds: heldSeconds, updatedAt: updatedAt)
+        }) else {
+            return nil
+        }
+        return loaded
     }
 
     private func saveLocked(_ voice: UserVoice) throws {
-        let stmt = try db.prepare("""
+        try db.run(
+            """
             INSERT INTO user_voice(singleton,embedding,sample_count,held_seconds,updated_at) VALUES(1,?,?,?,?)
             ON CONFLICT(singleton) DO UPDATE SET
                 embedding=excluded.embedding,
                 sample_count=excluded.sample_count,
                 held_seconds=excluded.held_seconds,
                 updated_at=excluded.updated_at
-            """)
-        defer { sqlite3_finalize(stmt) }
-        db.bind(SpeakerPassStore.blob(voice.embedding), to: 1, in: stmt)
-        sqlite3_bind_int64(stmt, 2, Int64(voice.sampleCount))
-        sqlite3_bind_double(stmt, 3, voice.heldSeconds)
-        sqlite3_bind_double(stmt, 4, voice.updatedAt.timeIntervalSince1970)
-        try db.finish(stmt)
+            """,
+            [.blob(SpeakerPassStore.blob(voice.embedding)), .int(voice.sampleCount), .double(voice.heldSeconds), .date(voice.updatedAt)]
+        )
     }
 }

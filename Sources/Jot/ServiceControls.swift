@@ -31,19 +31,30 @@ private struct ControlRow<Control: View>: View {
 struct ServiceControls: View {
     @ObservedObject var service: SpeechService
     var compact = false
+    private var captureUnavailable: Bool { service.startupFailure != nil || service.isQuitting }
+    private var statusDot: Color {
+        if service.startupFailure != nil { return .red }
+        if service.isQuitting { return .orange }
+        return service.isPaused ? Color.secondary : .green
+    }
     private var statusTitle: String {
+        if service.startupFailure != nil { return "Startup failed" }
+        if service.isQuitting { return "Quitting" }
         if service.preparingUpdate { return "Updating" }
         if service.switchingInput { return "Switching microphone" }
         if service.holdOnlyCapture { return "Dictating" }
         return service.isPaused ? "Paused" : (service.isTransitioning ? "Starting" : (service.ambientEnabled ? "Listening" : "Ready"))
     }
     private var statusCaption: String {
+        if service.startupFailure != nil { return "Capture blocked · history preserved" }
+        if service.isQuitting { return "Saving captured speech…" }
         if service.preparingUpdate { return "Saving captured speech…" }
         if service.switchingInput { return "Listening continues automatically" }
         if service.holdOnlyCapture { return "Microphone on for the hold" }
         if service.isPaused {
             if service.pauseRequested { return "Finishing…" }
             if service.isTransitioning { return "Releasing models…" }
+            if let reason = service.recording.lastInterruption { return reason.statusCaption }
             if service.modelsLoaded { return "Microphone off · models loaded" }
             return service.modelsDownloaded ? "Models unloaded" : "Speech models not downloaded"
         }
@@ -52,8 +63,11 @@ struct ServiceControls: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ControlRow(dot: service.isPaused ? Color.secondary : .green, title: statusTitle, caption: statusCaption) {
+            ControlRow(dot: statusDot, title: statusTitle, caption: statusCaption) {
                 PauseResumeButton(service: service)
+            }
+            if let failure = service.startupFailure {
+                StartupFailureBanner(message: failure, historyUnavailable: service.library.store == nil)
             }
             Divider()
             MeetingControls(service: service)
@@ -63,23 +77,47 @@ struct ServiceControls: View {
                 Toggle("Dictation", isOn: Binding(get: { service.dictationRequested }, set: { enabled in
                     if enabled { Task { await service.enableDictation() } } else { service.disableDictation() }
                 })).labelsHidden().toggleStyle(.switch)
+                    .disabled(captureUnavailable)
             }.help("Hold \(service.shortcut.displayName) to dictate, while listening or paused. Double-tap Fn only requests suggestions when enabled.")
             if service.dictationRequested, let conflict = service.fnShortcutConflict {
                 ControlRow(symbol: "globe", title: "Fn also \(conflict)", caption: "Set the Globe key to Do Nothing", secondary: true) {
                     Button("Settings") { service.openKeyboardSettings() }.modifier(GlassButton())
                 }.help("In System Settings → Keyboard, set \"Press 🌐 key to\" Do Nothing so holding Fn only dictates.")
             }
-            if service.dictationRequested && !service.modelsDownloaded { DictationModelsRow(service: service) }
+            if !captureUnavailable && service.dictationRequested && !service.modelsDownloaded { DictationModelsRow(service: service) }
             ControlRow(title: "Hold to talk", secondary: true) { ShortcutSettings(service: service) }
             ControlRow(title: "Keep Mac awake", caption: "While listening", secondary: true) {
                 Toggle("Keep Mac awake while listening", isOn: $service.keepMacAwakeWhileListening).labelsHidden().toggleStyle(.switch)
             }.help("Prevents idle sleep while listening. Closing the lid can still put the Mac to sleep; Jot resumes listening after wake if it was listening before sleep.")
             ReviewSavedDictationButton(service: service).modifier(GlassButton())
-            if service.recoveryNotice.isEmpty && service.isPaused {
+            if !captureUnavailable && service.recoveryNotice.isEmpty && service.isPaused {
                 Text("Resume to listen and save speech.").font(.caption).foregroundStyle(.secondary).padding(.leading, 30)
             }
             ServiceGuidance(service: service)
         }
+    }
+}
+
+/// Persistent startup failure callout: stays visible while capture is blocked so Settings → Privacy recovery stays reachable.
+private struct StartupFailureBanner: View {
+    let message: String
+    let historyUnavailable: Bool
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(message).font(.callout).fixedSize(horizontal: false, vertical: true)
+                if historyUnavailable && !message.localizedCaseInsensitiveContains("Privacy") {
+                    Text("Open General → Privacy to enter a history key, then quit and reopen Jot.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(WellSurface())
+        .accessibilityIdentifier("service-startup-error")
     }
 }
 
@@ -90,6 +128,9 @@ struct ServiceGuidance: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if showRecoveryAction, let failure = service.startupFailure {
+                StartupFailureBanner(message: failure, historyUnavailable: service.library.store == nil)
+            }
             if !service.recoveryNotice.isEmpty {
                 if showRecoveryAction { ReviewSavedDictationButton(service: service).modifier(GlassButton()) }
                 Text(service.recoveryNotice).font(.caption).foregroundStyle(.secondary)
@@ -123,7 +164,7 @@ struct PauseResumeButton: View {
             if iconOnly { button.labelStyle(.iconOnly) } else { button }
         }
         .modifier(PrimaryGlassButton())
-        .disabled(service.preparingUpdate || (service.isPaused && service.isTransitioning))
+        .disabled(service.startupFailure != nil || service.isQuitting || service.preparingUpdate || (service.isPaused && service.isTransitioning))
         .help("Pause stops listening and finishes saving captured speech. The models stay loaded, so Resume is immediate.")
         .accessibilityIdentifier("service-pause-resume")
     }
@@ -152,6 +193,7 @@ struct MicrophoneRow: View {
             }
             Toggle("Switch silent microphones", isOn: $service.automaticMicrophone)
                 .font(.caption).toggleStyle(.checkbox).padding(.leading, 30)
+                .disabled(service.startupFailure != nil || service.isQuitting)
                 .help("After ten seconds with no input signal, try other connected microphones. Keep one that receives sound, or return to the original if none does.")
             if capture.findingInput {
                 Text("Checking connected microphones for sound…").font(.caption).foregroundStyle(.secondary)
@@ -189,7 +231,7 @@ private struct MeetingControls: View {
                 Button(working ? "Saving…" : "End") {
                     working = true
                     Task { _ = try? await service.endMeeting(); working = false }
-                }.modifier(PrimaryGlassButton()).disabled(working).accessibilityIdentifier("end-meeting")
+                }.modifier(PrimaryGlassButton()).disabled(working || service.isQuitting).accessibilityIdentifier("end-meeting")
             }
         } else if naming {
             VStack(alignment: .leading, spacing: 8) {
@@ -197,13 +239,14 @@ private struct MeetingControls: View {
                 HStack(spacing: 8) {
                     TextField("Meeting name", text: $draft).textFieldStyle(.roundedBorder).onSubmit { start() }
                     Button("Start") { start() }.modifier(PrimaryGlassButton())
-                        .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty || working)
+                        .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty || working || service.startupFailure != nil || service.isQuitting)
                     Button("Cancel") { naming = false; draft = "" }.modifier(GlassButton())
                 }.padding(.leading, 30)
             }
         } else {
             ControlRow(symbol: "record.circle", title: "Meeting", caption: "Give a conversation a name") {
                 Button("Start") { naming = true }.modifier(GlassButton()).accessibilityIdentifier("start-meeting")
+                    .disabled(service.startupFailure != nil || service.isQuitting)
                     .help("Ending it saves Markdown to Documents/Jot Sessions.")
             }
         }
@@ -319,11 +362,11 @@ struct MenuControls: View {
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if service.modelsLoaded && !service.isTransitioning {
+                if service.startupFailure == nil && !service.isQuitting && service.modelsLoaded && !service.isTransitioning {
                     Button("Unload Models") { service.unloadModels() }.buttonStyle(.plain)
                         .help("Frees the speech models' memory. Listening stops first; Resume loads them again.")
                 }
-                Button("Quit") { NSApp.terminate(nil) }.buttonStyle(.plain)
+                Button(service.isQuitting ? "Quitting…" : "Quit") { NSApp.terminate(nil) }.buttonStyle(.plain)
             }
             if service.ambientEnabled { LastSentence(library: service.library, timeline: service.timeline) }
         }.padding(18).frame(width: 350)

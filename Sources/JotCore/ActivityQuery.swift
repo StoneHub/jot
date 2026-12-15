@@ -1,5 +1,4 @@
 import Foundation
-import SQLCipher
 
 /// The Activity page's read: word counts, speech time, sessions, verified deliveries and usage counters per day, for 7 or 30 days.
 /// `TranscriptStore.activity` calls it with the store's connection; it reads and changes nothing else.
@@ -24,29 +23,25 @@ enum ActivityQuery {
             var dailyDictation = Array(repeating: ActivityAccumulator(), count: days)
             var dailyAmbient = Array(repeating: ActivityAccumulator(), count: days)
             var deliveries = Array(repeating: 0, count: days)
-            let rows = try db.prepare("""
+            try db.forEach(
+                """
                 SELECT t.session_id,(t.started_at+t.start_seconds),(t.started_at+t.end_seconds),COALESCE(r.text,t.text),t.mode
                 FROM transcripts t LEFT JOIN transcript_readable r ON r.transcript_id=t.id
                 WHERE (t.started_at+t.start_seconds) >= ?1 AND (t.started_at+t.start_seconds) <= ?2
-                """)
-            defer { sqlite3_finalize(rows) }
-            sqlite3_bind_double(rows, 1, start.timeIntervalSince1970)
-            sqlite3_bind_double(rows, 2, now.timeIntervalSince1970)
-            while true {
-                let status = sqlite3_step(rows)
-                if status == SQLITE_DONE { break }
-                guard status == SQLITE_ROW else { throw db.error() }
-                let began = sqlite3_column_double(rows, 1)
+                """,
+                [.date(start), .date(now)]
+            ) { row in
+                let began = try row.double(1)
                 let day = calendar.startOfDay(for: Date(timeIntervalSince1970: began))
-                guard let index = indices[day] else { continue }
-                let words = (db.column(rows, 3) ?? "").split(whereSeparator: \.isWhitespace).reduce(0) { count, token in
+                guard let index = indices[day] else { return }
+                let words = (try row.optionalString(3) ?? "").split(whereSeparator: \.isWhitespace).reduce(0) { count, token in
                     count + (token.contains(where: { $0.isLetter || $0.isNumber }) ? 1 : 0)
                 }
-                let ended = sqlite3_column_double(rows, 2)
+                let ended = try row.double(2)
                 let completeTiming = ended.isFinite && ended <= now.timeIntervalSince1970
                 let duration = max(0, min(ended, now.timeIntervalSince1970) - began)
-                let session = db.column(rows, 0)!
-                if db.column(rows, 4) == "dictation" {
+                let session = try row.string(0)
+                if try row.optionalString(4) == "dictation" {
                     dictation.add(words: words, duration: duration, session: session, day: day, completeTiming: completeTiming)
                     dailyDictation[index].add(words: words, duration: duration, session: session, day: day, completeTiming: completeTiming)
                 } else {
@@ -56,15 +51,11 @@ enum ActivityQuery {
             }
             // State + updated_at uses the existing recovery index. A retry retains
             // one attempt, with its latest successful verification's date.
-            let attempts = try db.prepare("SELECT updated_at FROM dictation_attempts WHERE state='delivered' AND updated_at >= ?1 AND updated_at <= ?2")
-            defer { sqlite3_finalize(attempts) }
-            sqlite3_bind_double(attempts, 1, start.timeIntervalSince1970)
-            sqlite3_bind_double(attempts, 2, now.timeIntervalSince1970)
-            while true {
-                let status = sqlite3_step(attempts)
-                if status == SQLITE_DONE { break }
-                guard status == SQLITE_ROW else { throw db.error() }
-                let day = calendar.startOfDay(for: Date(timeIntervalSince1970: sqlite3_column_double(attempts, 0)))
+            try db.forEach(
+                "SELECT updated_at FROM dictation_attempts WHERE state='delivered' AND updated_at >= ?1 AND updated_at <= ?2",
+                [.date(start), .date(now)]
+            ) { row in
+                let day = calendar.startOfDay(for: try row.date(0))
                 if let index = indices[day] { deliveries[index] += 1 }
             }
             let keys = dates.map { UsageCounterRows.day($0, calendar: calendar) }

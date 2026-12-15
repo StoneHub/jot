@@ -1,5 +1,4 @@
 import Foundation
-import SQLCipher
 
 /// Writes a relabel plan for one finished session: kept rows take their new speaker, split rows are replaced by one row per speaker.
 /// `TranscriptStore.relabelSession` calls `run` with its connection, without holding the lock; each batch takes it.
@@ -36,26 +35,19 @@ enum SessionRelabel {
 
     /// A kept row takes its new speaker. A row that is gone, deleted with its session, changes nothing. Caller holds the lock and the transaction.
     private static func relabel(_ db: SQLiteConnection, _ row: (rowID: String, speaker: String?), sessionID: String) throws {
-        let update = try db.prepare("UPDATE transcripts SET speaker_id=? WHERE id=? AND session_id=? AND mode='ambient'")
-        defer { sqlite3_finalize(update) }
-        db.bind(row.speaker, to: 1, in: update)
-        db.bind(row.rowID, to: 2, in: update)
-        db.bind(sessionID, to: 3, in: update)
-        try db.finish(update)
+        try db.run(
+            "UPDATE transcripts SET speaker_id=? WHERE id=? AND session_id=? AND mode='ambient'",
+            [.optionalText(row.speaker), .text(row.rowID), .text(sessionID)]
+        )
     }
 
     /// A split row is deleted, which takes its words and cleaned text with it, and its pieces are inserted in its place. A row that is gone, deleted with its session, gets no pieces. Caller holds the lock and the transaction.
     private static func split(_ db: SQLiteConnection, _ split: RowRelabel.Split, sessionID: String) throws {
-        let delete = try db.prepare("DELETE FROM transcripts WHERE id=? AND session_id=? AND mode='ambient' RETURNING started_at")
-        defer { sqlite3_finalize(delete) }
-        db.bind(split.rowID, to: 1, in: delete)
-        db.bind(sessionID, to: 2, in: delete)
-        let status = sqlite3_step(delete)
-        if status == SQLITE_DONE { return }
-        guard status == SQLITE_ROW else { throw db.error() }
-        let startedAt = Date(timeIntervalSince1970: sqlite3_column_double(delete, 0))
-        // A statement left mid-row would keep the transaction from committing.
-        sqlite3_reset(delete)
+        guard let startedAt = try db.queryOne(
+            "DELETE FROM transcripts WHERE id=? AND session_id=? AND mode='ambient' RETURNING started_at",
+            [.text(split.rowID), .text(sessionID)],
+            map: { try $0.date(0) }
+        ) else { return }
         var rows: [Transcript] = []
         var words: [StoredWord] = []
         var readable: [(transcriptID: String, text: String)] = []

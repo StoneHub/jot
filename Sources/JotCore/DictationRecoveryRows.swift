@@ -1,5 +1,4 @@
 import Foundation
-import SQLCipher
 
 /// Incremental state for assembling recognized speech over an active dictation hold `[lowerBound, upperBound]`.
 /// Advances in O(new/changed rows) using SQLite's `transcript_changes` sequence and `transcript_ambient_end` index,
@@ -161,52 +160,54 @@ enum DictationRecoveryRows {
             throw StoreError.invalid("Invalid dictation attempt")
         }
         try db.locked {
-            let stmt = try db.prepare("INSERT INTO dictation_attempts(id,session_id,started_at,ended_at,text,state,has_gap,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET session_id=excluded.session_id,started_at=excluded.started_at,ended_at=excluded.ended_at,text=excluded.text,state=excluded.state,has_gap=excluded.has_gap,updated_at=excluded.updated_at")
-            defer { sqlite3_finalize(stmt) }
-            db.bind(attempt.id, to: 1, in: stmt); db.bind(attempt.sessionID, to: 2, in: stmt)
-            sqlite3_bind_double(stmt, 3, attempt.startedAt.timeIntervalSince1970)
-            if let endedAt = attempt.endedAt { sqlite3_bind_double(stmt, 4, endedAt.timeIntervalSince1970) }
-            else { sqlite3_bind_null(stmt, 4) }
-            db.bind(attempt.text, to: 5, in: stmt); db.bind(attempt.state.rawValue, to: 6, in: stmt)
-            sqlite3_bind_int(stmt, 7, attempt.hasGap ? 1 : 0)
-            sqlite3_bind_double(stmt, 8, attempt.updatedAt.timeIntervalSince1970)
-            try db.finish(stmt)
+            try db.run(
+                "INSERT INTO dictation_attempts(id,session_id,started_at,ended_at,text,state,has_gap,updated_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET session_id=excluded.session_id,started_at=excluded.started_at,ended_at=excluded.ended_at,text=excluded.text,state=excluded.state,has_gap=excluded.has_gap,updated_at=excluded.updated_at",
+                [
+                    .text(attempt.id),
+                    .text(attempt.sessionID),
+                    .date(attempt.startedAt),
+                    .optionalDate(attempt.endedAt),
+                    .text(attempt.text),
+                    .text(attempt.state.rawValue),
+                    .bool(attempt.hasGap),
+                    .date(attempt.updatedAt),
+                ]
+            )
         }
     }
 
     static func latestRecoverable(_ db: SQLiteConnection) throws -> DictationAttempt? {
         try db.locked {
-            let stmt = try db.prepare("SELECT id,session_id,started_at,ended_at,text,state,has_gap,updated_at FROM dictation_attempts WHERE state IN ('capturing','recognizing','ready','deliveryFailed','deliveryUnverified') AND length(trim(text)) > 0 ORDER BY updated_at DESC,id DESC LIMIT 1")
-            defer { sqlite3_finalize(stmt) }
-            let status = sqlite3_step(stmt)
-            if status == SQLITE_DONE { return nil }
-            guard status == SQLITE_ROW, let state = db.column(stmt, 5).flatMap(DictationAttempt.State.init(rawValue:)) else { throw db.error() }
-            return DictationAttempt(id: db.column(stmt, 0)!, sessionID: db.column(stmt, 1)!,
-                startedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2)),
-                endedAt: sqlite3_column_type(stmt, 3) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3)),
-                text: db.column(stmt, 4)!, state: state,
-                hasGap: sqlite3_column_int(stmt, 6) != 0,
-                updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 7)))
+            try db.queryOne(
+                "SELECT id,session_id,started_at,ended_at,text,state,has_gap,updated_at FROM dictation_attempts WHERE state IN ('capturing','recognizing','ready','deliveryFailed','deliveryUnverified') AND length(trim(text)) > 0 ORDER BY updated_at DESC,id DESC LIMIT 1"
+            ) { row in
+                guard let state = DictationAttempt.State(rawValue: try row.string(5)) else {
+                    throw StoreError.database("Unknown dictation attempt state")
+                }
+                return DictationAttempt(
+                    id: try row.string(0),
+                    sessionID: try row.string(1),
+                    startedAt: try row.date(2),
+                    endedAt: try row.optionalDate(3),
+                    text: try row.string(4),
+                    state: state,
+                    hasGap: try row.bool(6),
+                    updatedAt: try row.date(7)
+                )
+            }
         }
     }
 
     static func finalizeInterrupted(_ db: SQLiteConnection, converting: (String) -> String) throws {
         try db.locked {
-            let select = try db.prepare("SELECT id,text FROM dictation_attempts WHERE state IN ('capturing','recognizing')")
-            defer { sqlite3_finalize(select) }
-            var interrupted: [(id: String, text: String)] = []
-            while true {
-                let status = sqlite3_step(select)
-                if status == SQLITE_DONE { break }
-                guard status == SQLITE_ROW else { throw db.error() }
-                interrupted.append((db.column(select, 0)!, db.column(select, 1)!))
+            let interrupted = try db.query("SELECT id,text FROM dictation_attempts WHERE state IN ('capturing','recognizing')") {
+                (id: try $0.string(0), text: try $0.string(1))
             }
-            for attempt in interrupted {
-                let update = try db.prepare("UPDATE dictation_attempts SET text=?,state='deliveryFailed',has_gap=1,ended_at=COALESCE(ended_at,updated_at) WHERE id=?")
-                defer { sqlite3_finalize(update) }
-                db.bind(converting(attempt.text), to: 1, in: update)
-                db.bind(attempt.id, to: 2, in: update)
-                try db.finish(update)
+            guard !interrupted.isEmpty else { return }
+            try db.withStatement("UPDATE dictation_attempts SET text=?,state='deliveryFailed',has_gap=1,ended_at=COALESCE(ended_at,updated_at) WHERE id=?") { update in
+                for attempt in interrupted {
+                    try update.run([.text(converting(attempt.text)), .text(attempt.id)])
+                }
             }
         }
     }
@@ -260,31 +261,21 @@ enum DictationRecoveryRows {
 
         var candidateIDs = wordUpdatedIDs ?? []
         if head > window.lastChangeSeq {
-            let stmt = try db.prepare("SELECT transcript_id FROM transcript_changes WHERE seq > ?1")
-            defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_int64(stmt, 1, window.lastChangeSeq)
-            while true {
-                let status = sqlite3_step(stmt)
-                if status == SQLITE_DONE { break }
-                guard status == SQLITE_ROW else { throw db.error() }
-                candidateIDs.insert(db.column(stmt, 0)!)
+            try db.forEach("SELECT transcript_id FROM transcript_changes WHERE seq > ?1", [.int(window.lastChangeSeq)]) { row in
+                candidateIDs.insert(try row.string(0))
             }
         }
         if upper > previousUpper {
-            let stmt = try db.prepare("""
+            try db.forEach(
+                """
                 SELECT t.id FROM transcripts t
                 WHERE t.mode = 'ambient'
                   AND (t.started_at + t.end_seconds) > ?1
                   AND (t.started_at + t.start_seconds) < ?2
-                """)
-            defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_double(stmt, 1, previousUpper)
-            sqlite3_bind_double(stmt, 2, upper)
-            while true {
-                let status = sqlite3_step(stmt)
-                if status == SQLITE_DONE { break }
-                guard status == SQLITE_ROW else { throw db.error() }
-                candidateIDs.insert(db.column(stmt, 0)!)
+                """,
+                [.double(previousUpper), .double(upper)]
+            ) { row in
+                candidateIDs.insert(try row.string(0))
             }
         }
 
@@ -299,38 +290,41 @@ enum DictationRecoveryRows {
     }
 
     private static func changeFeedStatus(_ db: SQLiteConnection, since seq: Int64) throws -> (head: Int64, hasDeletion: Bool) {
-        let stmt = try db.prepare("""
+        guard let result = try db.queryOne(
+            """
             SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'transcript_changes'), 0),
                    EXISTS(SELECT 1 FROM transcript_deletions WHERE seq > ?1)
-            """)
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_int64(stmt, 1, seq)
-        guard sqlite3_step(stmt) == SQLITE_ROW else { throw db.error() }
-        return (sqlite3_column_int64(stmt, 0), sqlite3_column_int(stmt, 1) != 0)
+            """,
+            [.int(seq)],
+            map: { (try $0.int64(0), try $0.bool(1)) }
+        ) else {
+            throw StoreError.database("Could not read change feed status")
+        }
+        return result
     }
 
     private static func fetchFullEntries(_ db: SQLiteConnection, lower: Double, upper: Double) throws -> [RecoveryTextWindow.Entry] {
         // Unary '+' on the ORDER BY expression keeps SQLite on `transcript_ambient_end` ((started_at + end_seconds) > ?1)
         // instead of scanning the entire prior history via `transcript_absolute_time` to avoid sorting the active window.
-        let stmt = try db.prepare("""
-            SELECT t.id, (t.started_at + t.start_seconds), COALESCE(r.text, t.text),
-                   EXISTS(SELECT 1 FROM transcript_words e WHERE e.transcript_id = t.id) AS has_words,
-                   w.word
-            FROM transcripts t
-            LEFT JOIN transcript_readable r ON r.transcript_id = t.id
-            LEFT JOIN transcript_words w
-              ON w.transcript_id = t.id
-              AND (t.started_at + w.end_seconds) > ?1
-              AND (t.started_at + w.start_seconds) < ?2
-            WHERE t.mode = 'ambient'
-              AND (t.started_at + t.end_seconds) > ?1
-              AND (t.started_at + t.start_seconds) < ?2
-            ORDER BY +(t.started_at + t.start_seconds), t.id, w.position
-            """)
-        defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_double(stmt, 1, lower)
-        sqlite3_bind_double(stmt, 2, upper)
-        return try collectEntries(db, stmt: stmt)
+        try collectEntries(
+            db,
+            sql: """
+                SELECT t.id, (t.started_at + t.start_seconds), COALESCE(r.text, t.text),
+                       EXISTS(SELECT 1 FROM transcript_words e WHERE e.transcript_id = t.id) AS has_words,
+                       w.word
+                FROM transcripts t
+                LEFT JOIN transcript_readable r ON r.transcript_id = t.id
+                LEFT JOIN transcript_words w
+                  ON w.transcript_id = t.id
+                  AND (t.started_at + w.end_seconds) > ?1
+                  AND (t.started_at + w.start_seconds) < ?2
+                WHERE t.mode = 'ambient'
+                  AND (t.started_at + t.end_seconds) > ?1
+                  AND (t.started_at + t.start_seconds) < ?2
+                ORDER BY +(t.started_at + t.start_seconds), t.id, w.position
+                """,
+            params: [.double(lower), .double(upper)]
+        )
     }
 
     private static func fetchEntriesForIDs(_ db: SQLiteConnection, ids: [String], lower: Double, upper: Double) throws -> [RecoveryTextWindow.Entry] {
@@ -341,29 +335,26 @@ enum DictationRecoveryRows {
             let chunk = Array(ids[offset..<min(offset + chunkSize, ids.count)])
             offset += chunk.count
             let placeholders = (0..<chunk.count).map { "?\(3 + $0)" }.joined(separator: ",")
-            let stmt = try db.prepare("""
-                SELECT t.id, (t.started_at + t.start_seconds), COALESCE(r.text, t.text),
-                       EXISTS(SELECT 1 FROM transcript_words e WHERE e.transcript_id = t.id) AS has_words,
-                       w.word
-                FROM transcripts t
-                LEFT JOIN transcript_readable r ON r.transcript_id = t.id
-                LEFT JOIN transcript_words w
-                  ON w.transcript_id = t.id
-                  AND (t.started_at + w.end_seconds) > ?1
-                  AND (t.started_at + w.start_seconds) < ?2
-                WHERE t.id IN (\(placeholders))
-                  AND t.mode = 'ambient'
-                  AND (t.started_at + t.end_seconds) > ?1
-                  AND (t.started_at + t.start_seconds) < ?2
-                ORDER BY (t.started_at + t.start_seconds), t.id, w.position
-                """)
-            defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_double(stmt, 1, lower)
-            sqlite3_bind_double(stmt, 2, upper)
-            for (index, id) in chunk.enumerated() {
-                db.bind(id, to: Int32(3 + index), in: stmt)
-            }
-            result.append(contentsOf: try collectEntries(db, stmt: stmt))
+            result.append(contentsOf: try collectEntries(
+                db,
+                sql: """
+                    SELECT t.id, (t.started_at + t.start_seconds), COALESCE(r.text, t.text),
+                           EXISTS(SELECT 1 FROM transcript_words e WHERE e.transcript_id = t.id) AS has_words,
+                           w.word
+                    FROM transcripts t
+                    LEFT JOIN transcript_readable r ON r.transcript_id = t.id
+                    LEFT JOIN transcript_words w
+                      ON w.transcript_id = t.id
+                      AND (t.started_at + w.end_seconds) > ?1
+                      AND (t.started_at + w.start_seconds) < ?2
+                    WHERE t.id IN (\(placeholders))
+                      AND t.mode = 'ambient'
+                      AND (t.started_at + t.end_seconds) > ?1
+                      AND (t.started_at + t.start_seconds) < ?2
+                    ORDER BY (t.started_at + t.start_seconds), t.id, w.position
+                    """,
+                params: [.double(lower), .double(upper)] + chunk.map(SQLiteValue.text)
+            ))
         }
         if ids.count > chunkSize {
             result.sort(by: RecoveryTextWindow.Entry.precedes)
@@ -371,7 +362,7 @@ enum DictationRecoveryRows {
         return result
     }
 
-    private static func collectEntries(_ db: SQLiteConnection, stmt: OpaquePointer) throws -> [RecoveryTextWindow.Entry] {
+    private static func collectEntries(_ db: SQLiteConnection, sql: String, params: [SQLiteValue]) throws -> [RecoveryTextWindow.Entry] {
         var entries: [RecoveryTextWindow.Entry] = []
         var currentID: String?
         var currentStartTime: Double = 0
@@ -389,19 +380,16 @@ enum DictationRecoveryRows {
             currentWords.removeAll(keepingCapacity: true)
         }
 
-        while true {
-            let status = sqlite3_step(stmt)
-            if status == SQLITE_DONE { break }
-            guard status == SQLITE_ROW else { throw db.error() }
-            let id = db.column(stmt, 0)!
+        try db.forEach(sql, params) { row in
+            let id = try row.string(0)
             if id != currentID {
                 flushCurrent()
                 currentID = id
-                currentStartTime = sqlite3_column_double(stmt, 1)
-                currentFallback = db.column(stmt, 2)!
-                currentHasWords = sqlite3_column_int(stmt, 3) != 0
+                currentStartTime = try row.double(1)
+                currentFallback = try row.string(2)
+                currentHasWords = try row.bool(3)
             }
-            if let word = db.column(stmt, 4) {
+            if let word = try row.optionalString(4) {
                 currentWords.append(word)
             }
         }

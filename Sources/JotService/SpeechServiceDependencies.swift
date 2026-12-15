@@ -26,6 +26,10 @@ public struct SpeechServiceDependencies: Sendable {
     public var requestMicrophoneAccess: @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) }
     /// The key that opens the history in Jot's directory; the app's comes from the login keychain.
     public var historyKey: @MainActor (URL) throws -> StoreKey = { try StoreKeyStore.keyForOpening(directory: $0) }
+    /// Directory where Jot keeps its lock, database, session audio, and tuning audio.
+    public var dataDirectory: @MainActor () -> URL = { JotPaths.directory }
+    /// Starts the local Unix socket server during `launch()`. Synthetic tests disable this so they never collide with a running Jot.
+    public var startLocalServer: Bool = true
 
     @MainActor public static func defaultMicrophone() -> MicrophoneSource { MicrophoneCapture() }
 
@@ -45,7 +49,9 @@ public struct SpeechServiceDependencies: Sendable {
         unloadModels: @escaping @MainActor (SpeechPipeline) async -> Void = { await $0.unload() },
         microphoneAuthorization: @escaping @MainActor () -> AVAuthorizationStatus = { AVCaptureDevice.authorizationStatus(for: .audio) },
         requestMicrophoneAccess: @escaping @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) },
-        historyKey: @escaping @MainActor (URL) throws -> StoreKey = { try StoreKeyStore.keyForOpening(directory: $0) }
+        historyKey: @escaping @MainActor (URL) throws -> StoreKey = { try StoreKeyStore.keyForOpening(directory: $0) },
+        dataDirectory: @escaping @MainActor () -> URL = { JotPaths.directory },
+        startLocalServer: Bool = true
     ) {
         self.infer = infer
         self.deliver = deliver
@@ -61,6 +67,8 @@ public struct SpeechServiceDependencies: Sendable {
         self.microphoneAuthorization = microphoneAuthorization
         self.requestMicrophoneAccess = requestMicrophoneAccess
         self.historyKey = historyKey
+        self.dataDirectory = dataDirectory
+        self.startLocalServer = startLocalServer
     }
 
     public static let live = SpeechServiceDependencies(

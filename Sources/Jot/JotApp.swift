@@ -36,9 +36,10 @@ private struct JotMenuIconLabel: View {
     @ObservedObject var service: SpeechService
 
     var body: some View {
-        Image(nsImage: service.isPaused ? JotMenuIcon.paused : JotMenuIcon.ready)
-            .accessibilityLabel(service.isPaused ? "Jot paused" : "Jot controls")
-            .help(service.isPaused ? "Jot is paused — open controls to resume" : "Jot — open speech controls")
+        let failed = service.startupFailure != nil
+        Image(nsImage: (failed || service.isPaused) ? JotMenuIcon.paused : JotMenuIcon.ready)
+            .accessibilityLabel(failed ? "Jot startup failed" : (service.isPaused ? "Jot paused" : "Jot controls"))
+            .help(failed ? "Jot startup failed — open Jot to recover" : (service.isPaused ? "Jot is paused — open controls to resume" : "Jot — open speech controls"))
     }
 }
 
@@ -124,6 +125,7 @@ final class JotDelegate: NSObject, NSApplicationDelegate {
     weak var mainWindow: NSWindow?
     var openAction: (() -> Void)?
     private var closeObserver: NSObjectProtocol?
+    private var terminationTask: Task<Void, Never>?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
@@ -143,7 +145,10 @@ final class JotDelegate: NSObject, NSApplicationDelegate {
         }
         // Setup decides before the service opens the store, whose file marks an existing install. While setup is open, it asks for each permission itself.
         setup.launch(readiness: service.setupReadiness)
-        Task { await service.launch(askPermissions: !setup.progress.offeredAtLaunch) }
+        Task {
+            await service.launch(askPermissions: !setup.progress.offeredAtLaunch)
+            if service.startupFailure != nil { showWindow() }
+        }
         updater.startDailyChecks()
     }
     /// The Set Up Jot command: setup where it left off, in the main window.
@@ -175,7 +180,29 @@ final class JotDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showWindow(); return true
     }
-    func applicationWillTerminate(_ notification: Notification) { updater.stopDailyChecks(); service.shutdown() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        updater.stopDailyChecks()
+        if service.recording.isTerminated { return .terminateNow }
+        if terminationTask != nil { return .terminateLater }
+        guard service.needsTerminationDrain else {
+            service.shutdown()
+            return .terminateNow
+        }
+        terminationTask = Task { @MainActor [weak self] in
+            if let self {
+                await self.service.drainForQuit()
+                self.terminationTask = nil
+            }
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+    func applicationWillTerminate(_ notification: Notification) {
+        updater.stopDailyChecks()
+        terminationTask?.cancel()
+        terminationTask = nil
+        service.shutdown()
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 

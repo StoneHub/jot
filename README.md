@@ -11,7 +11,7 @@ Jot is dictation and transcription for your Mac. Hold **Fn** in any app, speak, 
 
 ![Jot's Live view following a named meeting, with two speakers labeled by name and the newest line shown large](docs/images/jot-live.png)
 
-*Live following a named meeting, in Jot built from `main` on December 6, 2026; this Live layout is newer than Jot 0.3.8. The audio is LibriVox's public-domain reading of The Importance of Being Earnest, played to a [demo copy](docs/DEMO.md) of Jot in place of the microphone.*
+*Live following a named meeting, captured from `main` on December 6, 2026 (shipped in Jot 0.3.9). The audio is LibriVox's public-domain reading of The Importance of Being Earnest, played to a [demo copy](docs/DEMO.md) of Jot in place of the microphone.*
 
 ## Download
 
@@ -42,7 +42,7 @@ If Fn triggers a macOS shortcut, set the Fn/Globe action to **Do Nothing** in Ke
 
 ## What Jot does
 
-- **Dictate into any app.** Hold Fn, or your own shortcut, and speak. Release to insert the words without sending the message: Jot never presses Return and skips password fields. If an insertion cannot be verified, **Review saved dictation** keeps the text for you to copy.
+- **Dictate into any app.** Hold Fn, the 🎤 key, or your own shortcut, and speak. Release to insert the words without sending the message: Jot never presses Return and skips password fields. If an insertion cannot be verified, **Review saved dictation** keeps the text for you to copy.
 - **Keep a transcript.** **Resume** listens and saves a searchable transcript on this Mac. **Pause** stops listening and keeps the models loaded, so Resume is immediate; there is no separate ambient switch. **Start meeting** names a session, and **End meeting** saves it as Markdown in `~/Documents/Jot Sessions`.
 - **Know who spoke.** When a session ends, a speaker pass labels its rows by voice. Name a speaker once and Jot names that voice in later sessions. It keeps a small voice signature, never audio.
 - **Suggestions on request.** Double-tap Fn to continue your text, rewrite a selection, or draft a reply in an empty chat box. Tab accepts it. Suggestions use Apple's on-device model on macOS 26, or a model you choose.

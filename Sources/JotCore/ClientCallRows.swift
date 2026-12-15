@@ -1,5 +1,4 @@
 import Foundation
-import SQLCipher
 
 /// Socket calls counted per local day, program and method, like usage counters: deleting history leaves them, and
 /// rows older than `retainedDays` go on write. `TranscriptStore` calls these with its connection.
@@ -15,17 +14,16 @@ enum ClientCallRows {
         let path = call.executablePath.flatMap { $0.isEmpty ? nil : $0 } ?? ClientCallSummary.unknownPath
         try db.locked {
             try db.transaction {
-                let stmt = try db.prepare("INSERT INTO client_calls(day,path,method,count,last_at) VALUES(?,?,?,1,?) ON CONFLICT(day,path,method) DO UPDATE SET count=count+1, last_at=excluded.last_at")
-                defer { sqlite3_finalize(stmt) }
-                db.bind(UsageCounterRows.day(date, calendar: calendar), to: 1, in: stmt)
-                db.bind(String(path.prefix(1024)), to: 2, in: stmt)
-                db.bind(String(call.method.prefix(64)), to: 3, in: stmt)
-                sqlite3_bind_double(stmt, 4, date.timeIntervalSince1970)
-                try db.finish(stmt)
-                let prune = try db.prepare("DELETE FROM client_calls WHERE day < ?")
-                defer { sqlite3_finalize(prune) }
-                db.bind(UsageCounterRows.day(oldest, calendar: calendar), to: 1, in: prune)
-                try db.finish(prune)
+                try db.run(
+                    "INSERT INTO client_calls(day,path,method,count,last_at) VALUES(?,?,?,1,?) ON CONFLICT(day,path,method) DO UPDATE SET count=count+1, last_at=excluded.last_at",
+                    [
+                        .text(UsageCounterRows.day(date, calendar: calendar)),
+                        .text(String(path.prefix(1024))),
+                        .text(String(call.method.prefix(64))),
+                        .date(date),
+                    ]
+                )
+                try db.run("DELETE FROM client_calls WHERE day < ?", [.text(UsageCounterRows.day(oldest, calendar: calendar))])
             }
         }
     }
@@ -37,18 +35,18 @@ enum ClientCallRows {
             throw StoreError.invalid("Client calls need a finite date")
         }
         return try db.locked {
-            let stmt = try db.prepare("SELECT path, method, SUM(count), MIN(day), MAX(last_at) FROM client_calls WHERE day >= ? GROUP BY path, method ORDER BY SUM(count) DESC, path, method")
-            defer { sqlite3_finalize(stmt) }
-            db.bind(UsageCounterRows.day(first, calendar: calendar), to: 1, in: stmt)
-            var result: [ClientCallSummary] = []
-            while true {
-                let status = sqlite3_step(stmt)
-                if status == SQLITE_DONE { break }
-                guard status == SQLITE_ROW else { throw db.error() }
-                result.append(ClientCallSummary(path: db.column(stmt, 0)!, method: db.column(stmt, 1)!, count: Int(sqlite3_column_int64(stmt, 2)),
-                                                firstDay: db.column(stmt, 3)!, lastAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4))))
+            try db.query(
+                "SELECT path, method, SUM(count), MIN(day), MAX(last_at) FROM client_calls WHERE day >= ? GROUP BY path, method ORDER BY SUM(count) DESC, path, method",
+                [.text(UsageCounterRows.day(first, calendar: calendar))]
+            ) { row in
+                ClientCallSummary(
+                    path: try row.string(0),
+                    method: try row.string(1),
+                    count: try row.int(2),
+                    firstDay: try row.string(3),
+                    lastAt: try row.date(4)
+                )
             }
-            return result
         }
     }
 }

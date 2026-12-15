@@ -75,13 +75,14 @@ extension DictationInput {
             // an early read can hold part of the text: a changed value is final only once two reads in a row agree.
             // The text has been sent, so focus leaving now ends the read-back as unverified, never as not inserted.
             // Nothing is sent again either way.
+            let vsCodeTyping = expected == nil && NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier == "com.microsoft.VSCode"
             var readback = FieldInsertionReadback.unknown
             var previous: FieldInsertionSnapshot?
             for (index, delay) in Self.readbackDelays.enumerated() {
                 try await Task.sleep(for: delay)
                 do { try await validateTransaction(target, generation: generation) } catch { break }
                 let after = await snapshot(target, forSuggestion: expected != nil)
-                let result = await compare(pasteBefore, after, inserted: text, requireValue: expected != nil)
+                let result = await compare(pasteBefore, after, inserted: text, requireValue: expected != nil, vsCodeTyping: vsCodeTyping)
                 if result == .verified { return delivery(target, path: path, outcome: "verified", verified: true) }
                 if result != .unknown { readback = result }
                 // From the third read (about 450 ms) on, so a briefly stalled editor still gets its later reads.
@@ -131,9 +132,9 @@ extension DictationInput {
     }
 
     private func compare(_ before: FieldInsertionSnapshot, _ after: FieldInsertionSnapshot,
-                         inserted text: String, requireValue: Bool) async -> FieldInsertionReadback {
+                         inserted text: String, requireValue: Bool, vsCodeTyping: Bool = false) async -> FieldInsertionReadback {
         await Task.detached(priority: .userInitiated) {
-            FieldInsertionReadback.compare(before, after, inserted: text, requireValue: requireValue)
+            FieldInsertionReadback.compare(before, after, inserted: text, requireValue: requireValue, vsCodeTyping: vsCodeTyping)
         }.value
     }
 

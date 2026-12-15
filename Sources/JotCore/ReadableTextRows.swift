@@ -1,19 +1,15 @@
 import Foundation
-import SQLCipher
 
 /// Cleaned text kept beside each transcript row. `TranscriptStore` calls these with its connection; a relabel split reuses `insert` inside its own transaction.
 enum ReadableTextRows {
     static func texts(_ db: SQLiteConnection, sessionID: String) throws -> [String: String] {
         try db.locked {
-            let stmt = try db.prepare("SELECT r.transcript_id,r.text FROM transcript_readable r JOIN transcripts t ON t.id = r.transcript_id WHERE t.session_id = ?")
-            defer { sqlite3_finalize(stmt) }
-            db.bind(sessionID, to: 1, in: stmt)
             var result: [String: String] = [:]
-            while true {
-                let status = sqlite3_step(stmt)
-                if status == SQLITE_DONE { break }
-                guard status == SQLITE_ROW else { throw db.error() }
-                result[db.column(stmt, 0)!] = db.column(stmt, 1) ?? ""
+            try db.forEach(
+                "SELECT r.transcript_id,r.text FROM transcript_readable r JOIN transcripts t ON t.id = r.transcript_id WHERE t.session_id = ?",
+                [.text(sessionID)]
+            ) { row in
+                result[try row.string(0)] = try row.optionalString(1) ?? ""
             }
             return result
         }
@@ -21,13 +17,11 @@ enum ReadableTextRows {
 
     /// Caller holds the lock and the transaction.
     static func insert(_ db: SQLiteConnection, _ texts: [(transcriptID: String, text: String)]) throws {
-        let stmt = try db.prepare("INSERT INTO transcript_readable(transcript_id,text) VALUES(?,?)")
-        defer { sqlite3_finalize(stmt) }
-        for readable in texts {
-            sqlite3_reset(stmt)
-            db.bind(readable.transcriptID, to: 1, in: stmt)
-            db.bind(readable.text, to: 2, in: stmt)
-            try db.finish(stmt)
+        guard !texts.isEmpty else { return }
+        try db.withStatement("INSERT INTO transcript_readable(transcript_id,text) VALUES(?,?)") { stmt in
+            for readable in texts {
+                try stmt.run([.text(readable.transcriptID), .text(readable.text)])
+            }
         }
     }
 
@@ -38,18 +32,19 @@ enum ReadableTextRows {
         }
         return try db.locked {
             try db.transaction { () -> Bool in
-                for source in sources {
-                    let check = try db.prepare("SELECT 1 FROM transcripts WHERE id=? AND text=?")
-                    db.bind(source.id, to: 1, in: check); db.bind(source.text, to: 2, in: check)
-                    let exists = sqlite3_step(check) == SQLITE_ROW
-                    sqlite3_finalize(check)
-                    if !exists { return false }
+                let allMatch = try db.withStatement("SELECT 1 FROM transcripts WHERE id=? AND text=?") { check in
+                    for source in sources {
+                        guard try check.queryOne([.text(source.id), .text(source.text)], map: { _ in true }) == true else {
+                            return false
+                        }
+                    }
+                    return true
                 }
-                for (source, text) in zip(sources, texts) {
-                    let stmt = try db.prepare("INSERT OR REPLACE INTO transcript_readable(transcript_id,text) VALUES(?,?)")
-                    db.bind(source.id, to: 1, in: stmt); db.bind(text, to: 2, in: stmt)
-                    defer { sqlite3_finalize(stmt) }
-                    try db.finish(stmt)
+                guard allMatch else { return false }
+                try db.withStatement("INSERT OR REPLACE INTO transcript_readable(transcript_id,text) VALUES(?,?)") { stmt in
+                    for (source, text) in zip(sources, texts) {
+                        try stmt.run([.text(source.id), .text(text)])
+                    }
                 }
                 return true
             }

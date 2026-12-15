@@ -7,6 +7,12 @@ import JotEngine
 extension SpeechService {
     /// A meeting is ambient capture with a name, and an export when it ends.
     public func startMeeting(_ title: String) async {
+        if let failure = recording.startupFailure {
+            library.countUsage([.meeting(.startFailed)])
+            post(.meetingStartFailed, failure)
+            return
+        }
+        guard !recording.isQuitting else { return }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             library.countUsage([.meeting(.startFailed)])

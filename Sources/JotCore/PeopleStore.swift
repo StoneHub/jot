@@ -1,28 +1,26 @@
 import Foundation
-import SQLCipher
 
-/// Voices the user asked Jot to remember, kept in the transcripts database on a connection of its own. Deleting a person forgets the voice; session labels already written stay.
+/// Voices the user asked Jot to remember, kept in the transcripts database on the store's shared connection. Deleting a person forgets the voice; session labels already written stay.
 public final class PeopleStore: @unchecked Sendable {
-    private let db: SQLiteConnection
+    let db: SQLiteConnection
 
-    /// Opens after `store`, which created the table.
+    /// Shares `store`'s connection after `store` created the table.
     public init(sharing store: TranscriptStore) throws {
-        db = try SQLiteConnection(url: store.databaseURL, key: store.key)
+        db = store.db
     }
 
     public func list() throws -> [Person] {
         try db.locked {
-            let stmt = try db.prepare("SELECT id,name,embedding,sample_count,created_at,updated_at FROM people ORDER BY name COLLATE NOCASE, created_at")
-            defer { sqlite3_finalize(stmt) }
-            var result: [Person] = []
-            while true {
-                let status = sqlite3_step(stmt)
-                if status == SQLITE_DONE { break }
-                guard status == SQLITE_ROW else { throw db.error() }
-                result.append(Person(id: db.column(stmt, 0)!, name: db.column(stmt, 1)!, embedding: SpeakerPassStore.floats(db.blob(stmt, 2)), sampleCount: Int(sqlite3_column_int64(stmt, 3)),
-                    createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 4)), updatedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 5))))
+            try db.query("SELECT id,name,embedding,sample_count,created_at,updated_at FROM people ORDER BY name COLLATE NOCASE, created_at") { row in
+                Person(
+                    id: try row.string(0),
+                    name: try row.string(1),
+                    embedding: SpeakerPassStore.floats(try row.blob(2)),
+                    sampleCount: try row.int(3),
+                    createdAt: try row.date(4),
+                    updatedAt: try row.date(5)
+                )
             }
-            return result
         }
     }
 
@@ -32,11 +30,10 @@ public final class PeopleStore: @unchecked Sendable {
         guard let unit = PeopleMatcher.normalized(embedding) else { throw StoreError.invalid("A voice needs a finite, nonzero embedding") }
         let person = Person(id: UUID().uuidString, name: trimmed, embedding: unit, sampleCount: 1, createdAt: now, updatedAt: now)
         try db.locked {
-            let stmt = try db.prepare("INSERT INTO people(id,name,embedding,sample_count,created_at,updated_at) VALUES(?,?,?,1,?,?)")
-            defer { sqlite3_finalize(stmt) }
-            db.bind(person.id, to: 1, in: stmt); db.bind(person.name, to: 2, in: stmt); db.bind(SpeakerPassStore.blob(unit), to: 3, in: stmt)
-            sqlite3_bind_double(stmt, 4, now.timeIntervalSince1970); sqlite3_bind_double(stmt, 5, now.timeIntervalSince1970)
-            try db.finish(stmt)
+            try db.run(
+                "INSERT INTO people(id,name,embedding,sample_count,created_at,updated_at) VALUES(?,?,?,1,?,?)",
+                [.text(person.id), .text(person.name), .blob(SpeakerPassStore.blob(unit)), .date(now), .date(now)]
+            )
         }
         return person
     }
@@ -44,20 +41,14 @@ public final class PeopleStore: @unchecked Sendable {
     public func rename(id: String, name: String) throws {
         let trimmed = try Self.validName(name)
         try db.locked {
-            let stmt = try db.prepare("UPDATE people SET name = ? WHERE id = ?")
-            defer { sqlite3_finalize(stmt) }
-            db.bind(trimmed, to: 1, in: stmt); db.bind(id, to: 2, in: stmt)
-            try db.finish(stmt)
+            try db.run("UPDATE people SET name = ? WHERE id = ?", [.text(trimmed), .text(id)])
             guard db.changes == 1 else { throw StoreError.invalid("No person with that id") }
         }
     }
 
     public func delete(id: String) throws {
         try db.locked {
-            let stmt = try db.prepare("DELETE FROM people WHERE id = ?")
-            defer { sqlite3_finalize(stmt) }
-            db.bind(id, to: 1, in: stmt)
-            try db.finish(stmt)
+            try db.run("DELETE FROM people WHERE id = ?", [.text(id)])
             guard db.changes == 1 else { throw StoreError.invalid("No person with that id") }
         }
     }
@@ -67,18 +58,19 @@ public final class PeopleStore: @unchecked Sendable {
         guard let unit = PeopleMatcher.normalized(embedding) else { throw StoreError.invalid("A voice needs a finite, nonzero embedding") }
         try db.locked {
             try db.transaction {
-                let find = try db.prepare("SELECT embedding,sample_count FROM people WHERE id = ?")
-                defer { sqlite3_finalize(find) }
-                db.bind(id, to: 1, in: find)
-                guard sqlite3_step(find) == SQLITE_ROW else { throw StoreError.invalid("No person with that id") }
-                let stored = SpeakerPassStore.floats(db.blob(find, 0))
-                let count = Float(sqlite3_column_int64(find, 1))
-                guard stored.count == unit.count else { throw StoreError.invalid("Embedding sizes differ") }
-                guard let averaged = PeopleMatcher.normalized(zip(stored, unit).map { ($0 * count + $1) / (count + 1) }) else { throw StoreError.invalid("Embeddings cancel out") }
-                let update = try db.prepare("UPDATE people SET embedding = ?, sample_count = sample_count + 1, updated_at = ? WHERE id = ?")
-                defer { sqlite3_finalize(update) }
-                db.bind(SpeakerPassStore.blob(averaged), to: 1, in: update); sqlite3_bind_double(update, 2, now.timeIntervalSince1970); db.bind(id, to: 3, in: update)
-                try db.finish(update)
+                guard let current = try db.queryOne("SELECT embedding,sample_count FROM people WHERE id = ?", [.text(id)], map: {
+                    (embedding: SpeakerPassStore.floats(try $0.blob(0)), count: Float(try $0.int64(1)))
+                }) else {
+                    throw StoreError.invalid("No person with that id")
+                }
+                guard current.embedding.count == unit.count else { throw StoreError.invalid("Embedding sizes differ") }
+                guard let averaged = PeopleMatcher.normalized(zip(current.embedding, unit).map { ($0 * current.count + $1) / (current.count + 1) }) else {
+                    throw StoreError.invalid("Embeddings cancel out")
+                }
+                try db.run(
+                    "UPDATE people SET embedding = ?, sample_count = sample_count + 1, updated_at = ? WHERE id = ?",
+                    [.blob(SpeakerPassStore.blob(averaged)), .date(now), .text(id)]
+                )
             }
         }
     }

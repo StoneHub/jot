@@ -112,17 +112,24 @@ extension SpeechService {
             let report = try await storeExecutor.perform { try store.activity(days: days, now: now, calendar: calendar) }
             result = try object(report)
         case .usageReset: try await library.resetUsage(); result = ["reset": true]
-        case .modelsPrepare: result = ["state": modelState.rawValue, "downloadBytes": prepareFromCommand()]
+        case .modelsPrepare:
+            if let failure = recording.startupFailure { throw JotError.message(failure) }
+            guard !recording.isQuitting else { throw JotError.message("Jot is shutting down.") }
+            result = ["state": modelState.rawValue, "downloadBytes": prepareFromCommand()]
         case .modelsUnload: unloadModels(); result = try await status()
         case .speechDiagnostics:
             samplePerformance(); result = try object(diagnostics.report)
         case .speechStart: try await startAmbient(); result = try await status()
         case .speechPause: pause(); result = try await status()
         case .speechResume:
+            if let failure = recording.startupFailure { throw JotError.message(failure) }
+            guard !recording.isQuitting else { throw JotError.message("Jot is shutting down.") }
             // A click in another app's UI is not consent to a download: it gets the same prompt as Resume in Jot.
             if params["askBeforeDownload"] as? Bool == true { prepare() } else { _ = prepareFromCommand() }
             var resumed = try await status(); resumed["downloadPrompt"] = downloadPrompt != nil; result = resumed
         case .speechMeetingStart:
+            if let failure = recording.startupFailure { throw JotError.message(failure) }
+            guard !recording.isQuitting else { throw JotError.message("Jot is shutting down.") }
             guard let title = params["title"] as? String else { throw JotError.message("Meeting needs a title") }
             await startMeeting(title)
             guard meetingTitle != nil else { throw JotError.message(notice.isEmpty ? "Meeting did not start" : notice) }
@@ -216,6 +223,8 @@ extension SpeechService {
             else if format == "session" { result = try JSONSerialization.jsonObject(with: SessionFile.encode(SessionFile.contents(session: session, rows: rows))) }
             else { result = ["sessionID": id, "text": TranscriptExport.markdown(session: session, rows: rows, tuning: tuning)] }
         case .speechTranscribeFile:
+            if let failure = recording.startupFailure { throw JotError.message(failure) }
+            guard !recording.isQuitting else { throw JotError.message("Jot is shutting down.") }
             guard !preparingUpdate, !switchingInput, lifecycle.phase == .paused, !capture.running, transcriber.isIdle, !diagnosticActive else { throw JotError.message("Pause Jot before diagnostic file transcription.") }
             guard ModelCache.bytesOnDisk() > 0 else { throw JotError.message("Prepare speech models before diagnostic file transcription.") }
             guard let path = params["path"] as? String else { throw JotError.message("path is required") }
@@ -241,6 +250,8 @@ extension SpeechService {
             guard lifecycle.generation == token else { throw CancellationError() }
             result = ["text": output.text, "transcripts": try object(output.transcripts), "processingSeconds": output.processingSeconds, "persisted": false]
         case .contextAdd:
+            if let failure = recording.startupFailure { throw JotError.message(failure) }
+            guard !recording.isQuitting else { throw JotError.message("Jot is shutting down.") }
             guard ambientEnabled else { throw JotError.message(Self.pausedIntake) }
             guard let role = params["role"] as? String, let source = params["source"] as? String, let text = params["text"] as? String else {
                 throw JotError.message("context.add needs role, source and text")
@@ -248,6 +259,8 @@ extension SpeechService {
             let message = try agentContext.add(role: role, source: source, conversation: params["conversation"] as? String, text: text)
             result = ["id": message.id, "held": agentContext.count, "windowMinutes": suggestionWindowMinutes]
         case .contextHook:
+            if let failure = recording.startupFailure { throw JotError.message(failure) }
+            guard !recording.isQuitting else { throw JotError.message("Jot is shutting down.") }
             guard ambientEnabled else { throw JotError.message(Self.pausedIntake) }
             guard let role = params["role"] as? String, let source = params["source"] as? String,
                   ["claude-code", "codex"].contains(source),

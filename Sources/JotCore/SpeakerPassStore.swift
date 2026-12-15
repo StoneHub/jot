@@ -1,7 +1,6 @@
 import Foundation
-import SQLCipher
 
-/// Speaker pass rows, kept in the transcripts database next to the session's text, on a connection of its own.
+/// Speaker pass rows, kept in the transcripts database next to the session's text on the store's shared connection.
 public final class SpeakerPassStore: @unchecked Sendable {
     public struct Speaker: Sendable, Equatable {
         public let speakerID: String
@@ -13,11 +12,11 @@ public final class SpeakerPassStore: @unchecked Sendable {
         public let start: Double
         public let end: Double
     }
-    private let db: SQLiteConnection
+    let db: SQLiteConnection
 
-    /// Opens after `store`, which created the tables.
+    /// Shares `store`'s connection after `store` created the tables.
     public init(sharing store: TranscriptStore) throws {
-        db = try SQLiteConnection(url: store.databaseURL, key: store.key)
+        db = store.db
     }
 
     /// Replaces whatever an earlier pass stored for the session. A speaker's duration is the sum of its segments.
@@ -29,24 +28,17 @@ public final class SpeakerPassStore: @unchecked Sendable {
         try db.locked {
             try db.transaction {
                 for table in ["session_speakers", "session_segments"] {
-                    let stmt = try db.prepare("DELETE FROM \(table) WHERE session_id = ?")
-                    defer { sqlite3_finalize(stmt) }
-                    db.bind(sessionID, to: 1, in: stmt); try db.finish(stmt)
+                    try db.run("DELETE FROM \(table) WHERE session_id = ?", [.text(sessionID)])
                 }
-                for (speaker, embedding) in result.speakers.sorted(by: { $0.key < $1.key }) {
-                    let stmt = try db.prepare("INSERT INTO session_speakers(session_id,speaker_id,embedding,duration_seconds) VALUES(?,?,?,?)")
-                    defer { sqlite3_finalize(stmt) }
-                    db.bind(sessionID, to: 1, in: stmt); db.bind(speaker, to: 2, in: stmt)
-                    db.bind(Self.blob(embedding), to: 3, in: stmt)
-                    sqlite3_bind_double(stmt, 4, durations[speaker] ?? 0)
-                    try db.finish(stmt)
+                try db.withStatement("INSERT INTO session_speakers(session_id,speaker_id,embedding,duration_seconds) VALUES(?,?,?,?)") { stmt in
+                    for (speaker, embedding) in result.speakers.sorted(by: { $0.key < $1.key }) {
+                        try stmt.run([.text(sessionID), .text(speaker), .blob(Self.blob(embedding)), .double(durations[speaker] ?? 0)])
+                    }
                 }
-                for segment in result.segments {
-                    let stmt = try db.prepare("INSERT INTO session_segments(session_id,speaker_id,start_seconds,end_seconds) VALUES(?,?,?,?)")
-                    defer { sqlite3_finalize(stmt) }
-                    db.bind(sessionID, to: 1, in: stmt); db.bind(segment.speaker, to: 2, in: stmt)
-                    sqlite3_bind_double(stmt, 3, segment.start); sqlite3_bind_double(stmt, 4, segment.end)
-                    try db.finish(stmt)
+                try db.withStatement("INSERT INTO session_segments(session_id,speaker_id,start_seconds,end_seconds) VALUES(?,?,?,?)") { stmt in
+                    for segment in result.segments {
+                        try stmt.run([.text(sessionID), .text(segment.speaker), .double(segment.start), .double(segment.end)])
+                    }
                 }
             }
         }
@@ -54,33 +46,23 @@ public final class SpeakerPassStore: @unchecked Sendable {
 
     public func speakers(sessionID: String) throws -> [Speaker] {
         try db.locked {
-            let stmt = try db.prepare("SELECT speaker_id,embedding,duration_seconds FROM session_speakers WHERE session_id = ? ORDER BY speaker_id")
-            defer { sqlite3_finalize(stmt) }
-            db.bind(sessionID, to: 1, in: stmt)
-            var result: [Speaker] = []
-            while true {
-                let status = sqlite3_step(stmt)
-                if status == SQLITE_DONE { break }
-                guard status == SQLITE_ROW else { throw db.error() }
-                result.append(Speaker(speakerID: db.column(stmt, 0)!, embedding: Self.floats(db.blob(stmt, 1)), durationSeconds: sqlite3_column_double(stmt, 2)))
+            try db.query(
+                "SELECT speaker_id,embedding,duration_seconds FROM session_speakers WHERE session_id = ? ORDER BY speaker_id",
+                [.text(sessionID)]
+            ) { row in
+                Speaker(speakerID: try row.string(0), embedding: Self.floats(try row.blob(1)), durationSeconds: try row.double(2))
             }
-            return result
         }
     }
 
     public func segments(sessionID: String) throws -> [Segment] {
         try db.locked {
-            let stmt = try db.prepare("SELECT speaker_id,start_seconds,end_seconds FROM session_segments WHERE session_id = ? ORDER BY start_seconds,end_seconds,speaker_id")
-            defer { sqlite3_finalize(stmt) }
-            db.bind(sessionID, to: 1, in: stmt)
-            var result: [Segment] = []
-            while true {
-                let status = sqlite3_step(stmt)
-                if status == SQLITE_DONE { break }
-                guard status == SQLITE_ROW else { throw db.error() }
-                result.append(Segment(speakerID: db.column(stmt, 0)!, start: sqlite3_column_double(stmt, 1), end: sqlite3_column_double(stmt, 2)))
+            try db.query(
+                "SELECT speaker_id,start_seconds,end_seconds FROM session_segments WHERE session_id = ? ORDER BY start_seconds,end_seconds,speaker_id",
+                [.text(sessionID)]
+            ) { row in
+                Segment(speakerID: try row.string(0), start: try row.double(1), end: try row.double(2))
             }
-            return result
         }
     }
 

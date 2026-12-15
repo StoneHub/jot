@@ -14,7 +14,8 @@ public enum FieldInsertionReadback: Equatable, Sendable {
         }
     }
 
-    public static func compare(_ before: FieldInsertionSnapshot, _ after: FieldInsertionSnapshot, inserted text: String, requireValue: Bool = false) -> FieldInsertionReadback {
+    public static func compare(_ before: FieldInsertionSnapshot, _ after: FieldInsertionSnapshot, inserted text: String, requireValue: Bool = false,
+                               vsCodeTyping: Bool = false) -> FieldInsertionReadback {
         if requireValue && (before.value == nil || after.value == nil) { return .unknown }
         if let original = before.value, let actual = after.value {
             if let range = before.selection,
@@ -24,6 +25,11 @@ public enum FieldInsertionReadback: Equatable, Sendable {
                 let expected = (original as NSString).replacingCharacters(
                     in: NSRange(location: range.location, length: range.length), with: text)
                 if actual == expected { return .verified }
+                // VS Code exposes a lone LF at (0, 0) in a blank editor. Typing replaces
+                // that placeholder. Never trim a real draft or relax selection rewrites.
+                if vsCodeTyping, !requireValue, original == "\n", range == NSRange(location: 0, length: 0),
+                   !text.isEmpty, actual == text, actual != original,
+                   after.selection == NSRange(location: text.utf16.count, length: 0) { return .verified }
             }
             if actual != original { return .changed }
             if let old = before.selection, let new = after.selection,
