@@ -64,4 +64,106 @@ final class UsageReportTests: XCTestCase {
         XCTAssertEqual(endpoint.scheme, "https")
         XCTAssertEqual(endpoint.path, "/v1/usage")
     }
+
+
+    private final class Clock: @unchecked Sendable {
+        let calendar = Calendar(identifier: .gregorian)
+        private let lock = NSLock()
+        private var date = Date()
+        func now() -> Date { lock.withLock { date } }
+        func set(_ day: Int, hour: Int = 9) throws {
+            let next = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 10, day: day, hour: hour)))
+            lock.withLock { date = next }
+        }
+    }
+
+    @MainActor func testOptOutAcrossMidnightSkipsBothDaysButKeepsActivity() async throws {
+        let clock = Clock(), defaults = MemoryDefaults()
+        let settings = JotSettings(defaults: defaults, now: clock.now, calendar: { clock.calendar })
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try TranscriptStore(directory: directory, key: .scratch)
+        for day in 19...21 {
+            try clock.set(day)
+            try store.countUsage([.dictation(.completed)], at: clock.now(), calendar: clock.calendar)
+        }
+        var sent: [String] = []
+        func tick() async -> UsageReportOutcome.Result? {
+            let outcome = await UsageReport.run(settings: settings, now: clock.now, calendar: { clock.calendar },
+                app: "0.3.9", readCounts: { try store.usageCounts(from: $0, through: $1) },
+                send: { request, report in
+                    XCTAssertEqual(request.httpBody.flatMap { try? JSONDecoder().decode(UsageReport.self, from: $0) }, report)
+                    sent += report.days.map(\.day)
+                    return .response(status: 204, body: Data())
+                })
+            return outcome?.result
+        }
+        try clock.set(19, hour: 21)
+        defaults.set(false, forKey: JotDefaultsKey.shareUsage)
+        let off = await tick()
+        XCTAssertEqual(off, .sharingOff)
+        try clock.set(20, hour: 3)
+        settings.set(JotDefaultsKey.shareUsage, true)
+        _ = await tick()
+        try clock.set(21)
+        _ = await tick()
+        XCTAssertTrue(sent.isEmpty)
+        try clock.set(22)
+        let result = await tick()
+        XCTAssertEqual(result, .sent)
+        XCTAssertEqual(sent, ["2026-10-21"])
+        XCTAssertEqual(try store.usageCounts(from: "2026-10-19", through: "2026-10-21").count, 3)
+    }
+
+    func testConsentChangesWithoutReporterTick() throws {
+        let clock = Clock(), defaults = MemoryDefaults()
+        let settings = JotSettings(defaults: defaults, now: clock.now, calendar: { clock.calendar })
+        let key = JotDefaultsKey.shareUsage
+        func cutoff() -> String? { defaults.object(forKey: JotDefaultsKey.usageReportedThrough) as? String }
+        try clock.set(19)
+        try settings.set(key, raw: "off")
+        XCTAssertEqual(cutoff(), "2026-10-19")
+        try clock.set(20)
+        try settings.reset(key)
+        XCTAssertEqual(cutoff(), "2026-10-20")
+        try clock.set(21)
+        try settings.set(key, raw: "true")
+        try settings.reset(key)
+        XCTAssertEqual(cutoff(), "2026-10-20")
+        settings.set(key, false)
+        settings.set(key, true)
+        XCTAssertEqual(cutoff(), "2026-10-21")
+        settings.set(key, false)
+        try clock.set(22)
+        settings.applyRevisions([JotSettings.revision + 1: [key]], through: JotSettings.revision + 1)
+        XCTAssertTrue(settings.bool(key))
+        XCTAssertEqual(cutoff(), "2026-10-22")
+    }
+
+    @MainActor func testOptOutDuringReadOrDeliveryCannotSendLateOrRewindCutoff() async throws {
+        enum Change: CaseIterable { case duringRead, resetDuringRead, duringSend }
+        for change in Change.allCases {
+            let clock = Clock(), defaults = MemoryDefaults()
+            let settings = JotSettings(defaults: defaults, now: clock.now, calendar: { clock.calendar })
+            try clock.set(19)
+            let first = await UsageReport.run(settings: settings, now: clock.now, calendar: { clock.calendar },
+                readCounts: { _, _ in XCTFail(); return nil }, send: { _, _ in XCTFail(); return .failed(detail: "") })
+            XCTAssertEqual(first?.result, .firstRun)
+            try clock.set(20)
+            var sent = false
+            _ = await UsageReport.run(settings: settings, now: clock.now, calendar: { clock.calendar }, app: "0.3.9",
+                readCounts: { _, _ in
+                    if change != .duringSend { settings.set(JotDefaultsKey.shareUsage, false) }
+                    if change == .resetDuringRead { try settings.reset(JotDefaultsKey.shareUsage) }
+                    return ["2026-10-19": ["dictation.completed": 1]]
+                }, send: { _, report in
+                    XCTAssertEqual(report.days.map(\.day), ["2026-10-19"])
+                    sent = true
+                    settings.set(JotDefaultsKey.shareUsage, false)
+                    return .response(status: 204, body: Data())
+                })
+            XCTAssertEqual(sent, change == .duringSend)
+            XCTAssertEqual(defaults.object(forKey: JotDefaultsKey.usageReportedThrough) as? String, "2026-10-20")
+        }
+    }
 }

@@ -56,6 +56,95 @@ public struct UsageReport: Codable, Sendable, Equatable {
         return "x86_64"
         #endif
     }
+
+    /// The result of sending one encoded usage report to the analytics endpoint.
+    public enum Delivery: Sendable {
+        case response(status: Int, body: Data)
+        case failed(detail: String)
+    }
+
+    /// Runs one reporting check: skips opted-out days through today without sending, reads finished days' counts
+    /// asynchronously, re-checks consent and the reported watermark after the read, and sends at most one report.
+    /// Returns the outcome recorded to `usageLastReport`, or `nil` when nothing needed to run or consent changed mid-read.
+    @MainActor public static func run(
+        settings: JotSettings,
+        now: @Sendable () -> Date = { Date() },
+        calendar: @Sendable () -> Calendar = { .current },
+        endpoint: URL? = UsageReport.endpoint,
+        app: String = JotVersion.current,
+        os: String = UsageReport.osVersion,
+        arch: String = UsageReport.arch,
+        readCounts: @MainActor (_ from: String, _ through: String) async throws -> [String: [String: Int]]?,
+        send: @MainActor (_ request: URLRequest, _ report: UsageReport) async -> Delivery
+    ) async -> UsageReportOutcome? {
+        let currentCalendar = calendar()
+        let startedAt = now()
+        guard let yesterdayDate = currentCalendar.date(byAdding: .day, value: -1, to: startedAt),
+              let oldestDate = currentCalendar.date(byAdding: .day, value: 2 - maximumAgeDays, to: startedAt) else { return nil }
+        let today = TranscriptStore.usageDay(startedAt, calendar: currentCalendar)
+        let yesterday = TranscriptStore.usageDay(yesterdayDate, calendar: currentCalendar)
+
+        // Check sharing before first-run or already-reported guards so opted-out days are always marked through today.
+        guard settings.bool(JotDefaultsKey.shareUsage), let endpoint else {
+            guard settings.markUsageThrough(today) else { return nil }
+            return record(UsageReportOutcome(at: startedAt, result: .sharingOff), in: settings)
+        }
+        guard let reportedThrough = settings.defaults.object(forKey: JotDefaultsKey.usageReportedThrough) as? String else {
+            settings.markUsageThrough(yesterday)
+            return record(UsageReportOutcome(at: startedAt, result: .firstRun), in: settings)
+        }
+        guard reportedThrough < yesterday else { return nil }
+
+        let first = max(reportedThrough, TranscriptStore.usageDay(oldestDate, calendar: currentCalendar))
+        let counts: [String: [String: Int]]?
+        do {
+            counts = try await readCounts(first, yesterday)
+        } catch {
+            return record(UsageReportOutcome(at: now(), result: .failed, detail: "could not read usage counts"), in: settings)
+        }
+        // A toggle off and back on during the read advances the cutoff even if consent is now true.
+        let afterReadAt = now()
+        guard !Task.isCancelled, settings.bool(JotDefaultsKey.shareUsage),
+              settings.defaults.object(forKey: JotDefaultsKey.usageReportedThrough) as? String == reportedThrough else {
+            return nil
+        }
+        guard let counts else {
+            return record(UsageReportOutcome(at: afterReadAt, result: .failed, detail: "history is not open"), in: settings)
+        }
+        guard let report = due(counts: counts, today: today, reportedThrough: reportedThrough,
+                               app: app, os: os, arch: arch),
+              let body = try? JSONEncoder().encode(report) else {
+            settings.markUsageThrough(yesterday)
+            return record(UsageReportOutcome(at: afterReadAt, result: .nothingToSend), in: settings)
+        }
+
+        let days = report.days.map(\.day)
+        var request = URLRequest(url: endpoint, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        let delivery = await send(request, report)
+        let finishedAt = now()
+        let outcome: UsageReportOutcome
+        switch delivery {
+        case .response(let status, let data):
+            outcome = UsageReportOutcome.answer(status, body: data, days: days, at: finishedAt)
+        case .failed(let detail):
+            outcome = UsageReportOutcome(at: finishedAt, result: .failed, days: days, detail: detail)
+        }
+        // A refused report would be refused again, so it is marked like an accepted one. Anything else that is not 2xx retries later.
+        // Always advance monotonically so an opt-out during the request is never rewound.
+        if outcome.marksDays { settings.markUsageThrough(yesterday) }
+        if !settings.bool(JotDefaultsKey.shareUsage) {
+            settings.markUsageThrough(TranscriptStore.usageDay(finishedAt, calendar: calendar()))
+        }
+        return record(outcome, in: settings)
+    }
+
+    private static func record(_ outcome: UsageReportOutcome, in settings: JotSettings) -> UsageReportOutcome {
+        if let data = outcome.encoded() { settings.defaults.set(data, forKey: JotDefaultsKey.usageLastReport) }
+        return outcome
+    }
 }
 
 extension TranscriptStore {
