@@ -14,6 +14,8 @@ extension SpeechService {
 
     /// Why a press cannot be taken right now, in the words the card shows.
     public var typoFixBlocker: String? {
+        if let failure = recording.startupFailure { return failure }
+        if recording.isQuitting { return "Jot is shutting down." }
         if preparingUpdate { return "Jot is finishing the update." }
         if let reason = typoFixAvailability.typoFixBlocker { return reason }
         if dictation.isActive || dictation.isPending { return "Finish the dictation, then fix typos." }

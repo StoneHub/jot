@@ -39,9 +39,9 @@ final class SessionAudioFile: @unchecked Sendable {
     func discard() { writer.discard() }
 
     /// Deletes the files an earlier run left behind and returns their session ids so each deletion is logged.
-    static func discardStale(except sessionID: String) -> [String] {
-        let stale = SessionAudioPaths.staleSessionIDs(except: sessionID)
-        for url in SessionAudioPaths.staleURLs(except: sessionID) { try? FileManager.default.removeItem(at: url) }
+    static func discardStale(except sessionID: String, in directory: URL = SessionAudioPaths.directory) -> [String] {
+        let stale = SessionAudioPaths.staleSessionIDs(except: sessionID, in: directory)
+        for url in SessionAudioPaths.staleURLs(except: sessionID, in: directory) { try? FileManager.default.removeItem(at: url) }
         return stale
     }
 }

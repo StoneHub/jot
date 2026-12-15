@@ -14,11 +14,20 @@ public final class SpeechService: ObservableObject {
         setNotice: { [unowned self] in notice = $0 }, relabelsWillChange: { [unowned self] in objectWillChange.send() },
         isSessionSettled: { [weak self] in self?.sessionIsSettled($0) ?? true },
         isApplyingPass: { [weak self] in self?.speakers.isApplyingPass($0) ?? false })
-    public lazy var speakers: SpeakerRecognizer = SpeakerRecognizer(pass: pipeline.speakerPass, owner: self, library: library, settings: settings,
-        recordEvent: { [unowned self] in recordEvent($0, $1, duration: $2, session: $3) }, setNotice: { [unowned self] in notice = $0 })
+    public lazy var speakers: SpeakerRecognizer = {
+        let recognizer = SpeakerRecognizer(pass: pipeline.speakerPass, owner: self, library: library, settings: settings,
+            recordEvent: { [unowned self] in recordEvent($0, $1, duration: $2, session: $3) }, setNotice: { [unowned self] in notice = $0 })
+        recognizer.tuningAudioDirectory = dependencies.dataDirectory().appendingPathComponent("tuning-audio", isDirectory: true)
+        return recognizer
+    }()
     public lazy var dictation: DictationCoordinator = DictationCoordinator(owner: self, timeline: timeline, library: library,
         cleanup: cleanup, transcriber: transcriber, input: input, settings: settings,
-        deliver: dependencies.deliver, now: dependencies.now,
+        deliver: { [weak self] input, text in
+            guard let self, !self.recording.isQuitting, !self.recording.isBlocked else {
+                throw DictationInput.InputError.targetChanged
+            }
+            return try await self.dependencies.deliver(input, text)
+        }, now: dependencies.now,
         currentVocabulary: { [unowned self] in vocabulary }, shortcut: { [unowned self] in shortcut },
         canHold: { [unowned self] in canHoldDictation }, closeChunk: { [unowned self] in closeChunk() },
         markPerformance: { [unowned self] in markPerformance($0) }, recordPerformance: { [unowned self] in recordPerformance($0) },
@@ -45,14 +54,23 @@ public final class SpeechService: ObservableObject {
         shortcutName: { [weak self] in self?.effectiveTypoFixShortcut?.displayName },
         suggestionGesture: { [weak self] in self?.micKeyDictates == true ? "double-tap 🎤" : "double-tap Fn" },
         notice: { [weak self] in self?.notice = $0 })
-    public lazy var timeline: ListeningTimeline = ListeningTimeline(settings: settings, library: library, speakers: speakers,
-        transcriber: transcriber, now: dependencies.now, lowPowerMode: { [unowned self] in lowPowerMode() },
-        isListening: { [unowned self] in ambientEnabled }, isDictating: { [unowned self] in dictation.isActive },
-        receivedAudio: { [unowned self] in lastAudioAt = $0 }, droppedAudio: { [unowned self] in droppedSeconds += $0 },
-        recordEvent: { [unowned self] in recordEvent($0, $1, duration: $2, session: nil) },
-        setNotice: { [unowned self] in notice = $0 }, markDictationGap: { [weak self] in self?.dictation.markGap($0) })
+    public lazy var timeline: ListeningTimeline = {
+        let timeline = ListeningTimeline(settings: settings, library: library, speakers: speakers,
+            transcriber: transcriber, now: dependencies.now, lowPowerMode: { [unowned self] in lowPowerMode() },
+            isListening: { [unowned self] in ambientEnabled }, isDictating: { [unowned self] in dictation.isActive },
+            receivedAudio: { [unowned self] in lastAudioAt = $0 }, droppedAudio: { [unowned self] in droppedSeconds += $0 },
+            recordEvent: { [unowned self] in recordEvent($0, $1, duration: $2, session: nil) },
+            setNotice: { [unowned self] in notice = $0 }, markDictationGap: { [weak self] in self?.dictation.markGap($0) })
+        timeline.sessionAudioDirectory = dependencies.dataDirectory().appendingPathComponent("audio", isDirectory: true)
+        return timeline
+    }()
     public lazy var cleanup: LiveCleanup = LiveCleanup(owner: self, library: library, settings: settings,
-        clean: dependencies.cleanup, availability: { [unowned self] in modelAvailability(.cleanup) },
+        clean: { [weak self] cleaner, texts, timeout in
+            guard let self, !self.recording.isQuitting else {
+                return CleanupResult(texts: texts, outcome: .cancelled)
+            }
+            return await self.dependencies.cleanup(cleaner, texts, timeout)
+        }, availability: { [unowned self] in modelAvailability(.cleanup) },
         lowPowerMode: { [unowned self] in lowPowerMode() },
         activityChanged: { [unowned self] in refreshShortcutEligibility() },
         workerFinished: { [unowned self] in if canInstallUpdate { objectWillChange.send() } })
@@ -73,6 +91,7 @@ public final class SpeechService: ObservableObject {
     public init(dependencies: SpeechServiceDependencies = .live, settings: JotSettings = .standard) {
         self.dependencies = dependencies
         self.settings = settings
+        dictationRequested = settings.defaults.bool(forKey: JotDefaultsKey.dictationRequested)
         cleanupAvailability = ChosenModel(.cleanup, settings: settings).availability(orApple: dependencies.intelligenceAvailability())
         capture = CaptureController(microphone: dependencies.makeMicrophone(), retry: dependencies.microphoneRetry,
             availableDevices: dependencies.availableInputs, defaultDeviceUID: dependencies.defaultInputUID)
@@ -80,11 +99,36 @@ public final class SpeechService: ObservableObject {
     }
     /// A fresh listening start opens Live; input changes preserve the current tab.
     @Published public private(set) var livePresentationRevision = 0
-    @Published public private(set) var switchingInput = false { didSet { refreshShortcutEligibility() } }
-    @Published public private(set) var preparingUpdate = false { didSet { refreshShortcutEligibility() } }
+    /// Explicit recording/capture lifecycle state machine, orthogonal to `lifecycle` (model readiness).
+    @Published public private(set) var recording = RecordingLifecycle()
+    public var startupFailure: String? { recording.startupFailure }
+    public var isQuitting: Bool { recording.isQuitting }
+    public var switchingInput: Bool { recording.switchingInput }
+    public var preparingUpdate: Bool { recording.preparingUpdate }
     private var inputChange: Task<Void, Never>?
     /// Whether listening was on when an update began: the relaunch, or a failed update, resumes it.
-    private lazy var updateHandoff = UpdateHandoff()
+    private lazy var updateHandoff = UpdateHandoff(defaults: settings.defaults)
+
+    /// Mutates `recording` atomically and emits UI/shortcut/control signals only when the state actually changed.
+    @discardableResult
+    private func mutateRecording<T>(_ body: (inout RecordingLifecycle) -> T) -> T {
+        var next = recording
+        let result = body(&next)
+        if next != recording {
+            let oldMic = recording.isMicrophoneActive
+            let oldPhase = recording.phase
+            let oldSwitch = recording.switchingInput
+            let oldUpdate = recording.preparingUpdate
+            recording = next
+            if next.switchingInput != oldSwitch || next.preparingUpdate != oldUpdate || next.phase != oldPhase {
+                refreshShortcutEligibility()
+            }
+            if next.isMicrophoneActive != oldMic || next.phase != oldPhase {
+                ControlEvents.signal()
+            }
+        }
+        return result
+    }
 
     /// The one store. Nothing in SpeechService copies a value out of it; the setting properties in
     /// SpeechService+Settings.swift read it, and each setter writes it and then calls `settingChanged`, which applies the side
@@ -94,7 +138,7 @@ public final class SpeechService: ObservableObject {
     public let settings: JotSettings
 
     @Published public var lifecycle = ServiceLifecycle() { didSet { ControlEvents.signal() } }
-    @Published public var dictationRequested = UserDefaults.standard.bool(forKey: JotDefaultsKey.dictationRequested)
+    @Published public var dictationRequested = false
     @Published public private(set) var shortcut = ShortcutPreferences().load()
     /// Counts mic key presses while a shortcut picker is open; the picker watches it because it cannot see that key.
     @Published public private(set) var micKeyPicks = 0
@@ -103,6 +147,8 @@ public final class SpeechService: ObservableObject {
     public var canRequestSuggestion: Bool { suggestionBlocker == nil }
     /// Why a suggestion cannot be requested right now, in the words the card shows.
     public var suggestionBlocker: String? {
+        if let failure = recording.startupFailure { return failure }
+        if recording.isQuitting { return "Jot is shutting down." }
         if preparingUpdate { return "Jot is finishing the update." }
         if switchingInput { return "Jot is switching microphones." }
         if !suggestionsEnabled { return "Suggestions are off in General." }
@@ -132,6 +178,14 @@ public final class SpeechService: ObservableObject {
     func updateSuggestionMonitoring() {
         suggestions.dismiss(action: .settingsChanged)
         typoFix.stop()
+        if recording.isBlocked || recording.isQuitting {
+            dictationEnabled = false
+            input.dictationEnabled = false
+            input.typoFixShortcut = nil
+            input.fnSuggestionsEnabled = false
+            input.disable()
+            return
+        }
         input.dictationEnabled = dictationEnabled
         input.typoFixShortcut = effectiveTypoFixShortcut
         if dictationEnabled || ((suggestionsEnabled || typoFixEnabled) && DictationInput.accessibilityGranted) {
@@ -142,12 +196,12 @@ public final class SpeechService: ObservableObject {
     /// The 🎤 key is the dictation shortcut and Jot is taking it; with dictation off it opens macOS Dictation instead.
     public var micKeyDictates: Bool { shortcut.isMicKey && dictationEnabled }
     public var canChangeShortcut: Bool { !dictation.isActive && !dictation.isPending }
-    public var canChangeInput: Bool { !switchingInput && !preparingUpdate }
+    public var canChangeInput: Bool { recording.canChangeInput }
     /// Internal replacement barrier. The Update button is always usable; its operation waits for this after saving capture.
     public var canInstallUpdate: Bool {
         !capture.running && !dictation.isActive && !dictation.isPending && !dictation.recoveryRunning && !diagnosticActive &&
         transcriber.isIdle && !preparing && !pauseRequested && !cleanup.isRunning && !library.isRelabeling &&
-        !speakers.hasPendingPasses && !switchingInput && unloading == nil && storeExecutor.pendingCount == 0
+        !speakers.hasPendingPasses && !switchingInput && !recording.isUnloading && unloading == nil && storeExecutor.pendingCount == 0
     }
     @Published public var showingSavedDictation = false
     @Published public var recoveryNotice = ""
@@ -179,14 +233,12 @@ public final class SpeechService: ObservableObject {
         input.typoFixShortcut = effectiveTypoFixShortcut
     }
 
-    @Published public var ambientRequested = false
-    /// Resume or Start asked for listening while a hold-only microphone was on. An automatic pause keeps
-    /// `ambientRequested` set without anyone asking, so that alone must not keep the microphone after the hold.
-    private var listeningRequestedDuringHold = false
-    @Published public private(set) var ambientEnabled = false { didSet { ControlEvents.signal() } }
+    public var ambientRequested: Bool { recording.ambientRequested }
+    public var ambientEnabled: Bool { recording.isMicrophoneActive }
     /// Where listening stands, read from the lifecycle, the microphone and a held dictation. `jot status` reports its mode and model state.
     public var listeningState: ListeningState {
-        ListeningState(phase: lifecycle.phase, generation: lifecycle.generation, microphoneOn: ambientEnabled, dictationActive: dictation.isActive)
+        if recording.isBlocked { return .failed }
+        return ListeningState(phase: lifecycle.phase, generation: lifecycle.generation, microphoneOn: ambientEnabled, dictationActive: dictation.isActive)
     }
     var mode: String { listeningState.mode }
     public var modelState: ListeningState.Models { listeningState.models }
@@ -278,14 +330,17 @@ public final class SpeechService: ObservableObject {
     /// A hold while paused: the microphone starts for this hold alone. See `holdBegan`.
     lazy var pausedHold = PausedHold(startMicrophone: { [unowned self] in try await startHoldCapture() },
         stopMicrophone: { [unowned self] in stopHoldCapture() }, microphoneOn: { [unowned self] in ambientEnabled },
-        beginDictation: { [unowned self] in dictation.begin() }, report: { [unowned self] in notice = $0.localizedDescription })
+        beginDictation: { [unowned self] in dictation.begin() }, report: { [unowned self] error in
+            mutateRecording { $0.failHoldOnlyStart() }
+            notice = error.localizedDescription
+        })
     /// The microphone is on for a held dictation only; release stops it and Jot is paused again.
-    public var holdOnlyCapture: Bool { pausedHold.isActive }
-    private var sleepResume = SleepResumePolicy()
+    public var holdOnlyCapture: Bool { recording.isHoldOnly }
     var diagnostic: Task<SpeechOutput, Error>?
     private var tickCount = 0
-    /// The Pause button, the menu icon and the shortcut button read this, and a pause can be requested with no other published change until capture stops, so a change redraws them.
-    public private(set) var pauseRequested = false { willSet { objectWillChange.send() } }
+    /// True while a Pause is stopping capture and saving buffered speech.
+    public var pauseRequested: Bool { recording.isPausing }
+    private var quitDrainTask: Task<Void, Never>?
     private var observers: [NSObjectProtocol] = []
     private var lastStatsTime = Date.distantPast
     private var lastCapabilityCheckTime = Date.distantPast
@@ -314,13 +369,15 @@ public final class SpeechService: ObservableObject {
         result.onSuggestionDismiss = { [weak self] action in self?.suggestionDismissed(action) }
         result.startBlocker = { [weak self] in
             guard let self else { return "Jot is shutting down." }
+            if let failure = self.recording.startupFailure { return failure }
+            if self.recording.isQuitting { return "Jot is shutting down." }
             if self.preparingUpdate { return "Jot is finishing the update." }
             if self.switchingInput { return "Jot is switching microphones." }
-            if self.unloading != nil { return "Jot is releasing the models." }
+            if self.recording.isUnloading || self.unloading != nil { return "Jot is releasing the models." }
             return DictationReadiness.blocker(phase: self.lifecycle.phase, modelsReady: self.modelState == .ready,
                 ambientEnabled: self.ambientEnabled, pauseRequested: self.pauseRequested, dictationPending: self.dictation.isPending,
                 dictationActive: self.dictation.isActive, diagnosticActive: self.diagnosticActive,
-                microphoneStarting: self.preparing || self.pausedHold.isStarting, modelsDownloaded: self.modelsDownloaded)
+                microphoneStarting: self.recording.isMicrophoneStarting || self.pausedHold.isStarting, modelsDownloaded: self.modelsDownloaded)
         }
         result.onError = { [weak self] error in
             self?.notice = error.localizedDescription
@@ -338,18 +395,19 @@ public final class SpeechService: ObservableObject {
     public func launch(askPermissions: Bool = true) async {
         markPerformance(.launch)
         resourceReadout.refresh()
-        capture.watchDevices()
+        let directory = dependencies.dataDirectory()
+        timeline.sessionAudioDirectory = directory.appendingPathComponent("audio", isDirectory: true)
+        speakers.tuningAudioDirectory = directory.appendingPathComponent("tuning-audio", isDirectory: true)
         do { vocabulary = try vocabularyPreferences.load() }
         catch { vocabularyLoadError = "Could not load vocabulary. Saved entries were preserved. " + error.localizedDescription }
         do {
             // The lock comes before the store: only one Jot may open writable history and own capture.
-            directoryLock = try DirectoryLock(directory: JotPaths.directory)
+            directoryLock = try DirectoryLock(directory: directory)
             // The key comes from the login keychain; an encrypted history without one stops here with its own notice.
-            let key = try dependencies.historyKey(JotPaths.directory)
-            let opened = try await storeExecutor.perform { try TranscriptStore(directory: JotPaths.directory, key: key) }
+            let key = try dependencies.historyKey(directory)
+            let opened = try await storeExecutor.perform { try TranscriptStore(directory: directory, key: key) }
             library.store = opened
             suggestionHistory = SuggestionHistory()
-            usageReporter.start()
             // Converts interrupted holds with the vocabulary loaded above.
             try await dictation.finalizeInterruptedAttempts()
             speakers.speakerStore = try await storeExecutor.perform { try SpeakerPassStore(sharing: opened) }
@@ -358,38 +416,63 @@ public final class SpeechService: ObservableObject {
             let voiceStore = try await storeExecutor.perform { try UserVoiceStore(sharing: opened) }
             speakers.userVoiceStore = voiceStore
             do {
-                if try await storeExecutor.perform({ try voiceStore.migrateLegacyFile(in: JotPaths.directory) }) == .invalid {
+                if try await storeExecutor.perform({ try voiceStore.migrateLegacyFile(in: directory) }) == .invalid {
                     recordEvent(.processingError, "Could not migrate \(UserVoiceStore.fileName); the existing file was left in place.")
                 }
             } catch {
                 recordEvent(.processingError, "Could not migrate \(UserVoiceStore.fileName): \(error.localizedDescription)")
             }
             speakers.loadUserVoice()
-            let service = LocalServiceServer(observer: { [weak self] call in
-                Task { @MainActor in self?.library.recordClientCall(call) }
-            }) { [weak self] data in
-                guard let self else { return Data("{\"ok\":false,\"error\":\"Service unavailable\"}".utf8) }
-                return await self.handle(data)
+            if dependencies.startLocalServer {
+                let service = LocalServiceServer(observer: { [weak self] call in
+                    Task { @MainActor in self?.library.recordClientCall(call) }
+                }) { [weak self] data in
+                    guard let self else { return Data("{\"ok\":false,\"error\":\"Service unavailable\"}".utf8) }
+                    return await self.handle(data)
+                }
+                try service.start(); server = service
             }
-            try service.start(); server = service
+            usageReporter.start()
             library.refreshRecent(); library.refreshSessions()
             if let attempt = try await storeExecutor.perform({ try opened.latestRecoverableDictationAttempt() }) {
                 recoveryNotice = attempt.hasGap
                     ? "Partial dictation was saved. Choose Review saved dictation to copy the recognized portion."
                     : "Choose Review saved dictation to copy the saved text."
             }
-            for stale in SessionAudioFile.discardStale(except: timeline.sessionID) { recordEvent(.audioDiscarded, "Session audio left by an earlier run was deleted.", session: stale) }
+            for stale in SessionAudioFile.discardStale(except: timeline.sessionID, in: timeline.sessionAudioDirectory) {
+                recordEvent(.audioDiscarded, "Session audio left by an earlier run was deleted.", session: stale)
+            }
             await speakers.migrateTuningAudio()
             // Whether or not keepTuningAudio is on now: turning it off deletes nothing, so kept files age out here.
             await speakers.pruneTuningAudio()
+            guard !recording.isQuitting else { return }
             meetingTitle = updateHandoff.takeMeetingTitle()
-            if UserDefaults.standard.bool(forKey: JotDefaultsKey.modelsPrepared) {
+            capture.watchDevices()
+            if settings.defaults.bool(forKey: JotDefaultsKey.modelsPrepared) {
                 // The models load at launch either way, so Resume is immediate; a launch left paused only leaves the microphone off.
-                prepare(listen: !UserDefaults.standard.bool(forKey: JotDefaultsKey.servicePaused))
+                prepare(listen: !settings.defaults.bool(forKey: JotDefaultsKey.servicePaused))
             }
-        } catch { notice = "Service startup: \(error.localizedDescription)" }
-        // A second Jot stands down entirely: no models, no key tap, no socket. The window shows the notice and Quit.
-        guard directoryLock != nil else { return }
+        } catch {
+            // Fail loud and closed: never reset or delete history, release any partial startup handles,
+            // block all capture routes, and leave Settings → Privacy recovery open.
+            server?.stop(); server = nil
+            usageReporter.stop()
+            library.store = nil
+            suggestionHistory = nil
+            speakers.speakerStore = nil
+            speakers.peopleStore = nil
+            speakers.userVoiceStore = nil
+            speakers.tuningAudioKey = nil
+            input.disable()
+            dictationEnabled = false
+            capture.stop()
+            capture.stopWatching()
+            let reason = error.localizedDescription
+            mutateRecording { $0.failStartup(reason: reason) }
+            post(.other, "Startup failed: \(reason)")
+            return
+        }
+        guard !recording.isBlocked, !recording.isQuitting else { return }
         if askPermissions { promptForPermissionsAtLaunch() }
         _ = suggestions
         updateSuggestionMonitoring()
@@ -403,38 +486,41 @@ public final class SpeechService: ObservableObject {
         })
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                // Listening that is still starting (models loading, microphone retries) resumes after wake as well; a
-                // hold-only microphone while paused does not, unless Resume was asked for during the hold.
-                let listening = self.ambientEnabled && (!self.holdOnlyCapture || self.listeningRequestedDuringHold)
-                self.sleepResume.willSleep(ambientRunning: listening || (self.ambientRequested && self.preparing))
-                let interrupted = self.ambientEnabled || self.preparing || self.capture.running
-                if interrupted { self.recordEvent(.sleep, "Capture paused because the Mac is sleeping.") }
-                self.pause(automatic: true)
-                if interrupted { self.post(.pausedForSleep, "Paused for sleep.") }
-            }
+            Task { @MainActor in self?.handleWillSleep() }
         })
         observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.sleepResume.didWake()
-                self.resumeAfterSleepIfReady()
-            }
+            Task { @MainActor in self?.handleDidWake() }
         })
         observers.append(NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.ambientEnabled || self.dictation.isActive else { return }
-                if self.switchingInput || self.preparingUpdate || self.capture.shouldIgnoreConfigurationChange() { return }
-                self.recordEvent(.deviceChange, "Audio input configuration changed."); self.pause(automatic: true); self.post(.microphoneChanged, "Audio input changed. Resume when ready.")
-            }
+            Task { @MainActor in self?.handleAudioConfigurationChange() }
         })
+    }
+
+    func handleWillSleep() {
+        let decision = mutateRecording { $0.willSleep(captureRunning: capture.running) }
+        guard decision.shouldPause else { return }
+        if decision.recordInterrupted {
+            recordEvent(.sleep, "Capture paused because the Mac is sleeping.")
+        }
+        pause(automatic: true, reason: decision.reason)
+    }
+
+    func handleDidWake() {
+        mutateRecording { $0.didWake() }
+        resumeAfterSleepIfReady()
+    }
+
+    func handleAudioConfigurationChange() {
+        guard !recording.isBlocked, !recording.isQuitting, ambientEnabled || dictation.isActive else { return }
+        if switchingInput || preparingUpdate || capture.shouldIgnoreConfigurationChange() { return }
+        recordEvent(.deviceChange, "Audio input configuration changed.")
+        pause(automatic: true, reason: .audioConfigurationChanged)
     }
 
     /// Paused means no intake: the microphone is off, whether the models are loaded (the normal case after Pause) or not
     /// (before the first Resume, or after Unload Models). A Pause still saving speech counts as paused and changing.
-    public var isPaused: Bool { pauseRequested || listeningState.isPaused || microphoneOff }
-    public var isTransitioning: Bool { pauseRequested || listeningState.isChanging || preparing }
+    public var isPaused: Bool { recording.isBlocked || pauseRequested || listeningState.isPaused || microphoneOff }
+    public var isTransitioning: Bool { pauseRequested || listeningState.isChanging || preparing || recording.isUnloading }
     /// The speech models are resident, so Resume only starts the microphone.
     public var modelsLoaded: Bool { listeningState.modelsLoaded }
     /// The speech models are resident or at least partly on disk. A fresh install has neither: nothing can listen or
@@ -443,9 +529,7 @@ public final class SpeechService: ObservableObject {
     var keepAwakeActive: Bool { keepAwake.isActive }
 
     private func resumeAfterSleepIfReady() {
-        guard !preparingUpdate, !switchingInput else { return }
-        guard sleepResume.takeResume(paused: !ambientEnabled && !pauseRequested && !preparing) else { return }
-        guard ambientRequested else { return }
+        guard mutateRecording({ $0.takeSleepResume() }) else { return }
         capture.refreshInputDevices()
         prepare()
     }
@@ -461,6 +545,8 @@ public final class SpeechService: ObservableObject {
     /// once a minute, while inference and recovery finish through their callbacks.
     private func scheduleTimer() {
         timer?.invalidate()
+        timer = nil
+        guard !recording.isBlocked, !recording.isQuitting else { return }
         let interval = tickInterval
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
@@ -475,67 +561,81 @@ public final class SpeechService: ObservableObject {
     /// is the normal case after Pause, only the microphone starts. `listen: false` loads the models and leaves the microphone
     /// off, for a launch that was left paused.
     public func prepare(confirmingDownload: Bool = false, listen: Bool = true) {
-        guard !preparingUpdate else { notice = "Finishing the update…"; return }
-        guard !pauseRequested else {
-            notice = "Pause is still saving captured speech. Resume when it finishes."
+        if let blocker = recording.prepareBlocker(diagnosticActive: diagnosticActive) {
+            notice = blocker
             return
         }
-        guard !diagnosticActive else {
-            notice = "Wait for the file diagnostic to finish before resuming listening."
-            return
-        }
-        sleepResume.cancel()
         if !switchingInput { capture.resetInputSearch() }
-        if listen {
-            if pausedHold.isActive || pausedHold.isStarting { listeningRequestedDuringHold = true }
-            ambientRequested = true
-            UserDefaults.standard.set(false, forKey: JotDefaultsKey.servicePaused)
-            markPerformance(.resume)
-        }
         cachedModelBytes = ModelCache.bytesOnDisk()
         if cachedModelBytes == 0 && !confirmingDownload && !modelsLoaded {
             downloadPrompt = ModelCache.expectedBytes
             return
         }
         downloadPrompt = nil
+        let decision = mutateRecording { $0.beginPrepare(listen: listen, diagnosticActive: diagnosticActive) }
+        switch decision {
+        case .blocked(let reason):
+            notice = reason
+            return
+        case .promotedActiveHold:
+            settings.defaults.set(false, forKey: JotDefaultsKey.servicePaused)
+            markPerformance(.resume)
+            return
+        case .proceed:
+            if listen {
+                settings.defaults.set(false, forKey: JotDefaultsKey.servicePaused)
+                markPerformance(.resume)
+            }
+        }
         guard let token = lifecycle.beginStart() else {
             if microphoneOff && ambientRequested { restartMicrophone() }
             return
         }
+        mutateRecording { $0.markStarting(listen: listen) }
         markPerformance(.modelLoadStarted)
         post(.modelsLoading, "Loading models…")
         preparation = Task {
             do {
                 try await dependencies.prepareModels(pipeline)
                 try Task.checkCancellation()
-                guard lifecycle.finishStart(token, succeeded: true) else { return }
+                guard lifecycle.finishStart(token, succeeded: true) else {
+                    mutateRecording { $0.finishStarting() }
+                    preparation = nil; scheduleTimer()
+                    return
+                }
                 markPerformance(.modelsReady)
-                UserDefaults.standard.set(true, forKey: JotDefaultsKey.modelsPrepared)
+                settings.defaults.set(true, forKey: JotDefaultsKey.modelsPrepared)
                 cachedModelBytes = ModelCache.bytesOnDisk()
-                if dictationRequested { await enableDictation() }
-                if ambientRequested { try await activateAmbient(); try await continueMeeting() }
-                if lifecycle.acceptsWork(token) { notice = "" }
+                if dictationRequested && !recording.isQuitting { await enableDictation() }
+                if ambientRequested && !recording.isQuitting { try await activateAmbient(); try await continueMeeting() }
+                if lifecycle.acceptsWork(token) && !recording.isQuitting { notice = "" }
             } catch {
                 if lifecycle.finishStart(token, succeeded: false) {
-                    notice = error.localizedDescription
+                    if !recording.isQuitting { notice = error.localizedDescription }
                     await dependencies.unloadModels(pipeline)
-                } else if lifecycle.acceptsWork(token) { notice = error.localizedDescription }
+                } else if lifecycle.acceptsWork(token) && !recording.isQuitting { notice = error.localizedDescription }
             }
+            mutateRecording { $0.finishStarting() }
             preparation = nil; scheduleTimer()
         }
     }
 
     /// Models are loaded and the microphone is off: after Pause, or when it never started. Resume has nothing to reload and
     /// only starts the capture. False while a start is under way.
-    public var microphoneOff: Bool { listeningState == .ready && !pauseRequested && !preparing }
+    public var microphoneOff: Bool { !recording.isBlocked && !recording.isQuitting && listeningState == .ready && recording.isIdle && !preparing }
 
     /// Resume with the models loaded: the dictation shortcut if it is on, the microphone, and a continued meeting.
     private func restartMicrophone() {
+        guard !recording.isBlocked, !recording.isQuitting else { return }
+        mutateRecording { $0.markStarting(listen: true) }
         preparation = Task {
             do {
-                if dictationRequested { await enableDictation() }
-                try await activateAmbient(); try await continueMeeting()
-            } catch { notice = error.localizedDescription }
+                if dictationRequested && !recording.isQuitting { await enableDictation() }
+                if !recording.isQuitting { try await activateAmbient(); try await continueMeeting() }
+            } catch {
+                if !recording.isQuitting { notice = error.localizedDescription }
+            }
+            mutateRecording { $0.finishStarting() }
             preparation = nil; scheduleTimer()
         }
     }
@@ -543,6 +643,10 @@ public final class SpeechService: ObservableObject {
     /// A CLI or MCP resume is already an explicit request, so it downloads and reports the size instead of prompting.
     @discardableResult
     func prepareFromCommand() -> Int64 {
+        guard !recording.isBlocked, !recording.isQuitting else {
+            if let failure = recording.startupFailure { notice = failure }
+            return 0
+        }
         let pending = ModelCache.bytesOnDisk() == 0 ? ModelCache.expectedBytes : 0
         prepare(confirmingDownload: true)
         return pending
@@ -551,9 +655,10 @@ public final class SpeechService: ObservableObject {
     /// Setup's Download button: fetches and loads the models with the microphone off. Jot stays paused, across a relaunch too,
     /// until the user chooses Resume, so a download never starts listening.
     public func prepareModelsOnly() {
-        guard !ambientEnabled, !preparing, !preparingUpdate, !pauseRequested else { return }
-        ambientRequested = false
-        UserDefaults.standard.set(true, forKey: JotDefaultsKey.servicePaused)
+        if let failure = recording.startupFailure { notice = failure; return }
+        guard !recording.isQuitting, !ambientEnabled, !preparing, !preparingUpdate, !pauseRequested, !recording.isUnloading else { return }
+        mutateRecording { $0.clearAmbientRequest() }
+        settings.defaults.set(true, forKey: JotDefaultsKey.servicePaused)
         prepare(confirmingDownload: true, listen: false)
     }
 
@@ -581,10 +686,16 @@ public final class SpeechService: ObservableObject {
     }
 
     public func enableDictation() async {
-        dictationRequested = true; UserDefaults.standard.set(true, forKey: JotDefaultsKey.dictationRequested)
+        if let failure = recording.startupFailure {
+            dictationEnabled = false
+            notice = failure
+            return
+        }
+        guard !recording.isQuitting else { return }
+        dictationRequested = true; settings.defaults.set(true, forKey: JotDefaultsKey.dictationRequested)
         let token = lifecycle.generation
         guard lifecycle.acceptsWork(token) else { return }
-        guard await requestMic(), lifecycle.acceptsWork(token), dictationRequested else { return }
+        guard await requestMic(), lifecycle.acceptsWork(token), dictationRequested, !recording.isBlocked, !recording.isQuitting else { return }
         if !DictationInput.accessibilityGranted { input.requestAccessibility() }
         dictationEnabled = input.enable()
         input.dictationEnabled = dictationEnabled
@@ -592,7 +703,7 @@ public final class SpeechService: ObservableObject {
     }
 
     public func disableDictation() {
-        dictationRequested = false; UserDefaults.standard.set(false, forKey: JotDefaultsKey.dictationRequested)
+        dictationRequested = false; settings.defaults.set(false, forKey: JotDefaultsKey.dictationRequested)
         if dictation.isActive { dictation.end() }
         suggestions.dismiss(action: .settingsChanged)
         input.disable(); dictationEnabled = false
@@ -605,25 +716,30 @@ public final class SpeechService: ObservableObject {
     public func setInput(uid: String, automatic: Bool = false) {
         guard canChangeInput else { return }
         if !automatic { capture.resetInputSearch() }
-        switchingInput = true
+        guard mutateRecording({ $0.beginInputSwitch() }) else { return }
         // Stop immediately and flush the tail before changing the device. Automatic pause retains listening and meeting intent.
         // Setup's Download loads the models with the microphone off: there is nothing to stop, and a pause would cancel the load.
-        let modelsOnlyLoad = preparing && !ambientRequested && !ambientEnabled && !capture.running
+        let modelsOnlyLoad = recording.modelsOnlyLoadInFlight(captureRunning: capture.running)
         if !modelsOnlyLoad { pause(automatic: true, runSpeakerPass: timeline.lastAmbientRowAt != nil) }
         inputChange = Task {
             if let pausing { await pausing.value }
             if let unloading { await unloading.value }
-            guard !Task.isCancelled else { switchingInput = false; return }
+            guard !Task.isCancelled, !recording.isQuitting, !recording.isBlocked else {
+                mutateRecording { $0.finishInputSwitch() }
+                inputChange = nil
+                return
+            }
             do {
                 try capture.setInput(uid: uid)
                 notice = "Microphone changed to \(capture.inputName)."
             } catch { notice = error.localizedDescription }
-            if ambientRequested && !preparingUpdate {
+            if ambientRequested && !preparingUpdate && !recording.isQuitting {
                 prepare()
                 await waitForPreparation()
             }
-            switchingInput = false; inputChange = nil
-            if automatic && !capture.running && ambientRequested,
+            mutateRecording { $0.finishInputSwitch() }
+            inputChange = nil
+            if automatic && !capture.running && ambientRequested && !recording.isQuitting,
                let next = capture.nextAutomaticInput(failed: true) { setInput(uid: next, automatic: true) }
         }
     }
@@ -634,14 +750,14 @@ public final class SpeechService: ObservableObject {
 
     /// Called only after the downloaded update has passed verification. New intake stays blocked until swap or failure.
     public func prepareForUpdate() async throws {
-        guard !preparingUpdate else { throw JotError.message("An update is already finishing.") }
-        preparingUpdate = true
+        guard !recording.isQuitting else { throw JotError.message("Jot is shutting down.") }
+        guard mutateRecording({ $0.beginUpdate() }) else { throw JotError.message("An update is already finishing.") }
         updateHandoff.begin(listening: ambientRequested)
-        sleepResume.cancel()
         pause(automatic: true, runSpeakerPass: timeline.lastAmbientRowAt != nil)
         let deadline = ContinuousClock.now + .seconds(60)
         while !canInstallUpdate {
             try Task.checkCancellation()
+            guard !recording.isQuitting else { throw CancellationError() }
             guard ContinuousClock.now < deadline else {
                 throw JotError.message("Captured speech is still being saved. The update could not finish yet; try Update again.")
             }
@@ -652,121 +768,192 @@ public final class SpeechService: ObservableObject {
 
     public func cancelUpdatePreparation() {
         guard preparingUpdate else { return }
-        preparingUpdate = false
+        mutateRecording { $0.cancelUpdate() }
         updateHandoff.cancel(after: { [weak self] in self?.pausing },
-                             stillWanted: { [weak self] in self?.ambientRequested ?? false },
+                             stillWanted: { [weak self] in
+                                 guard let self, !self.recording.isQuitting, !self.recording.isBlocked else { return false }
+                                 return self.ambientRequested
+                             },
                              resume: { [weak self] in self?.prepare() })
     }
 
     /// Models loaded, microphone on, no pause under way.
-    var canHoldDictation: Bool { listeningState.modelsLoaded && ambientEnabled && !pauseRequested && !switchingInput && !preparingUpdate }
+    var canHoldDictation: Bool { recording.canHoldDictation(modelsLoaded: listeningState.modelsLoaded) }
 
     /// Closes the audio chunk in progress so a held range starts or ends on an exact timeline boundary.
     func closeChunk() { drainAudio(); timeline.flushAmbient(final: true) }
 
     private func activateAmbient() async throws {
+        if let failure = recording.startupFailure { throw JotError.message(failure) }
+        guard !recording.isQuitting else { return }
         let token = lifecycle.generation
         guard lifecycle.acceptsWork(token), !diagnosticActive, !pauseRequested else { throw JotError.message("Resume the service before listening.") }
         guard await requestMic() else { throw JotError.message("Microphone permission is required.") }
-        guard lifecycle.acceptsWork(token), ambientRequested, !pauseRequested else { return }
+        guard lifecycle.acceptsWork(token), ambientRequested, !pauseRequested, !recording.isQuitting, !recording.isBlocked else { return }
         guard !ambientEnabled else { return }
         let wasRunning = capture.running
-        guard try await capture.startRetrying(shouldContinue: { lifecycle.acceptsWork(token) && ambientRequested && !pauseRequested }) else { return }
+        guard try await capture.startRetrying(shouldContinue: { lifecycle.acceptsWork(token) && ambientRequested && !pauseRequested && !recording.isQuitting && !recording.isBlocked }) else { return }
         // A start that needed retries took seconds; the four-second stall check counts from when the microphone came up.
         if !wasRunning { lastAudioAt = dependencies.now() }
         timeline.beginSession(at: dependencies.now())
-        ambientEnabled = true; updateKeepAwakeAssertion(); scheduleTimer()
+        guard mutateRecording({ $0.activateListening() }) else {
+            capture.stop()
+            timeline.endSessionAudio(runPass: false)
+            return
+        }
+        updateKeepAwakeAssertion(); scheduleTimer()
         if !switchingInput { livePresentationRevision &+= 1 }
         recordEvent(.started, "Ambient microphone capture started."); notice = ""
     }
 
     func startAmbient() async throws {
+        if let failure = recording.startupFailure { throw JotError.message(failure) }
+        guard !recording.isQuitting else { throw JotError.message("Jot is shutting down.") }
         guard !preparingUpdate else { throw JotError.message("Jot is finishing the update.") }
-        if pausedHold.isActive || pausedHold.isStarting { listeningRequestedDuringHold = true }
-        ambientRequested = true
-        UserDefaults.standard.set(false, forKey: JotDefaultsKey.servicePaused)
+        let decision = mutateRecording { $0.beginPrepare(listen: true, diagnosticActive: diagnosticActive) }
+        switch decision {
+        case .blocked(let reason): throw JotError.message(reason)
+        case .promotedActiveHold:
+            settings.defaults.set(false, forKey: JotDefaultsKey.servicePaused)
+            return
+        case .proceed:
+            settings.defaults.set(false, forKey: JotDefaultsKey.servicePaused)
+        }
         if lifecycle.phase == .paused || lifecycle.phase == .failed { prepare() }
         if let preparation { await preparation.value }
         guard lifecycle.phase == .ready else { throw JotError.message("The service is not ready. Wait for Pause to finish, then Resume.") }
+        if recording.isIdle { mutateRecording { $0.markStarting(listen: true) } }
+        defer { mutateRecording { $0.finishStarting() } }
         try await activateAmbient()
     }
 
     /// Stop the microphone immediately and save already captured chunks. The models stay loaded, so Resume only starts the
-    /// microphone again; `unloadModels()` releases them on request. Automatic pauses keep listening intent and a running
-    /// meeting for Resume. Nothing to do when the microphone is already off and no start is under way.
-    public func pause(automatic: Bool = false, runSpeakerPass: Bool = true) {
+    /// microphone again; `unloadModels()` releases them on request. Automatic pauses keep listening intent, a running
+    /// meeting, and their interruption reason for Resume. Nothing to do when the microphone is already off and no start is under way.
+    public func pause(automatic: Bool = false, runSpeakerPass: Bool = true, reason: RecordingLifecycle.PauseReason? = nil) {
         if !automatic {
             updateHandoff.cancelRecovery()
-            sleepResume.cancel()
             capture.resetInputSearch()
-            // A Pause clicked during a device change also cancels its automatic resume.
-            ambientRequested = false
-            UserDefaults.standard.set(true, forKey: JotDefaultsKey.servicePaused)
+            settings.defaults.set(true, forKey: JotDefaultsKey.servicePaused)
         }
-        guard !pauseRequested, ambientEnabled || ambientRequested || preparing || pausedHold.isStarting || capture.running else { return }
-        suggestions.dismiss(action: .serviceStopped)
-        pauseRequested = true
-        markPerformance(.pause)
-        UserDefaults.standard.set(true, forKey: JotDefaultsKey.servicePaused)
-        capture.stop()
-        drainAudio()
-        if ambientEnabled { timeline.flushAmbient(final: true) }
-        updateKeepAwakeAssertion()
-        if ambientEnabled { recordEvent(.paused, "Service paused.") }
-        timeline.endSessionAudio(runPass: automatic && runSpeakerPass)
-        let outcome = PauseOutcome(automatic: automatic, ambientRequested: ambientRequested, meetingTitle: meetingTitle)
-        ambientRequested = outcome.ambientRequested; meetingTitle = outcome.meetingTitle
-        let holdingTask = pausedHold.interrupt()
-        // The dictation tap stays on: with the models loaded, a hold while paused runs the microphone for the hold.
-        updateSuggestionMonitoring()
-        if dictation.isActive { dictation.end() }
-        let loadingTask = preparation, fileTask = diagnostic
-        loadingTask?.cancel(); fileTask?.cancel()
-        notice = transcriber.isIdle ? "" : "Saving captured speech before Pause…"
-        pausing = Task {
-            await holdingTask?.value
-            await loadingTask?.value
-            _ = try? await fileTask?.value
-            // A stalled recognizer does not hold Pause: its blocks stay queued for a restart, and the notice says so.
-            while !transcriber.isIdle, !transcriber.isStalled {
-                transcriber.kick()
-                try? await Task.sleep(for: .milliseconds(20))
+        let wasCapturing = ambientEnabled
+        let willDrainAudio = !recording.isBlocked && !recording.isQuitting && !recording.isPausing &&
+            (recording.isListening || recording.isStarting || recording.isHoldOnly || capture.running)
+        // Drain and flush before entering `.pausing` (which clears `ambientEnabled`), so `timeline.ingestAudio`
+        // accepts the final samples and never discards the sub-chunk tail.
+        if willDrainAudio {
+            capture.stop()
+            drainAudio()
+            if wasCapturing { timeline.flushAmbient(final: true) }
+        }
+        let decision = mutateRecording {
+            $0.beginPause(automatic: automatic, reason: reason, meetingTitle: meetingTitle, captureRunning: capture.running || willDrainAudio)
+        }
+        switch decision {
+        case .ignored:
+            return
+        case .clearedIdle(let endedMeeting):
+            if endedMeeting {
+                meetingTitle = nil
+                post(.meetingStopped, "Meeting stopped. Its transcript is in Sessions.")
+            } else if !automatic && (noticeCode == .pausedForSleep || noticeCode == .microphoneChanged || noticeCode == .microphoneStopped) {
+                notice = ""
             }
-            await dictation.waitForRecovery()
-            // Optional text-only cleanup may finish after capture stops. Original recognition is already durable; no microphone is retained.
-            let stalled = !transcriber.isIdle
-            ambientEnabled = false; transcriber.queuedSeconds = transcriber.queuedAudioSeconds
-            if stalled {
-                let waiting = Int((transcriber.queuedSeconds + transcriber.inFlightAudioSeconds).rounded())
-                post(.other, "Paused, but recognition stalled with \(waiting) seconds of speech still waiting. Choose Unload Models, then Resume, to recognize it.")
-            } else if outcome.endedMeeting { post(.meetingStopped, "Meeting stopped. Its transcript is in Sessions.") } else { notice = "" }
-            pauseRequested = false; pausing = nil
-            resourceReadout.stateChanged()
-            scheduleTimer()
-            resumeAfterSleepIfReady()
+            return
+        case .upgradedToManual(let endedMeeting):
+            if endedMeeting { meetingTitle = nil }
+            notice = transcriber.isIdle ? "" : "Saving captured speech before Pause…"
+            return
+        case .startDraining(let outcome, let activeReason):
+            suggestions.dismiss(action: .serviceStopped)
+            markPerformance(.pause)
+            settings.defaults.set(true, forKey: JotDefaultsKey.servicePaused)
+            updateKeepAwakeAssertion()
+            if wasCapturing { recordEvent(.paused, "Service paused.") }
+            // Normal Pause intentionally discards session audio (`runPass: false`); automatic pauses keep it for the speaker pass when requested.
+            timeline.endSessionAudio(runPass: automatic && runSpeakerPass)
+            meetingTitle = outcome.meetingTitle
+            let holdingTask = pausedHold.interrupt()
+            // The dictation tap stays on: with the models loaded, a hold while paused runs the microphone for the hold.
+            updateSuggestionMonitoring()
+            if dictation.isActive { dictation.end() }
+            let loadingTask = preparation, fileTask = diagnostic
+            loadingTask?.cancel(); fileTask?.cancel()
+            if let activeReason {
+                post(activeReason.noticeCode, activeReason.message)
+            } else {
+                notice = transcriber.isIdle ? "" : "Saving captured speech before Pause…"
+            }
+            pausing = Task {
+                await holdingTask?.value
+                await loadingTask?.value
+                _ = try? await fileTask?.value
+                // A stalled recognizer does not hold Pause: its blocks stay queued for a restart, and the notice says so.
+                while !transcriber.isIdle, !transcriber.isStalled, !Task.isCancelled, !recording.isQuitting {
+                    transcriber.kick()
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+                if !Task.isCancelled && !recording.isQuitting {
+                    await dictation.waitForRecovery()
+                }
+                // Optional text-only cleanup may finish after capture stops. Original recognition is already durable; no microphone is retained.
+                let stalled = !transcriber.isIdle
+                transcriber.queuedSeconds = transcriber.queuedAudioSeconds
+                let completion = mutateRecording { $0.finishPause(stalled: stalled) }
+                pausing = nil
+                switch completion {
+                case .ignored:
+                    break
+                case .stalled:
+                    let waiting = Int((transcriber.queuedSeconds + transcriber.inFlightAudioSeconds).rounded())
+                    post(.other, "Paused, but recognition stalled with \(waiting) seconds of speech still waiting. Choose Unload Models, then Resume, to recognize it.")
+                case .endedMeeting:
+                    post(.meetingStopped, "Meeting stopped. Its transcript is in Sessions.")
+                case .preservedInterruption(let preserved):
+                    post(preserved.noticeCode, preserved.message)
+                case .cleared:
+                    notice = ""
+                }
+                if !recording.isQuitting {
+                    resourceReadout.stateChanged()
+                    scheduleTimer()
+                    resumeAfterSleepIfReady()
+                }
+            }
         }
     }
 
     /// Frees the speech models' memory: the Unload Models menu item and `jot models unload`. Listening stops first if it is
     /// on. Resume afterwards loads the models again before the microphone starts. Nothing else unloads them but Quit.
     public func unloadModels() {
-        guard unloading == nil, lifecycle.phase != .paused, lifecycle.phase != .pausing else { return }
+        guard !recording.isBlocked, !recording.isQuitting,
+              unloading == nil, !recording.isUnloading,
+              lifecycle.phase != .paused, lifecycle.phase != .pausing else { return }
         if ambientEnabled || ambientRequested || preparing { pause() }
         unloading = Task {
             if let pausing { await pausing.value }
-            while pauseRequested { try? await Task.sleep(for: .milliseconds(20)) }
+            while pauseRequested && !Task.isCancelled && !recording.isQuitting { try? await Task.sleep(for: .milliseconds(20)) }
+            guard !Task.isCancelled, !recording.isQuitting else { unloading = nil; return }
+            guard mutateRecording({ $0.beginUnload() }) else { unloading = nil; return }
+            defer {
+                mutateRecording { $0.finishUnload() }
+                unloading = nil
+            }
             // A hold while paused may still be recognizing with the microphone already off. Recognition needs the models,
             // and a block finished after beginPause() is discarded, so let it finish and the dictation settle first.
             // Capped, so a transcriber that never settles cannot hold Unload (and new holds) forever; past the cap the
             // models are released anyway, as before this wait existed.
             let settleDeadline = ContinuousClock.now + .seconds(10)
-            while !transcriber.isIdle && !transcriber.isStalled && lifecycle.phase == .ready && ContinuousClock.now < settleDeadline {
+            while !transcriber.isIdle && !transcriber.isStalled && lifecycle.phase == .ready &&
+                  !Task.isCancelled && !recording.isQuitting && ContinuousClock.now < settleDeadline {
                 transcriber.kick()
                 try? await Task.sleep(for: .milliseconds(20))
             }
+            guard !Task.isCancelled, !recording.isQuitting else { return }
             if transcriber.isIdle { await dictation.waitForRecovery() }
+            guard !Task.isCancelled, !recording.isQuitting else { return }
             // A pause during model loading already failed the start and released the models; the generation still moves on.
-            guard let token = lifecycle.beginPause() else { unloading = nil; return }
+            guard let token = lifecycle.beginPause() else { return }
             notice = "Releasing models…"; scheduleTimer()
             await dependencies.unloadModels(pipeline)
             if lifecycle.finishPause(token) {
@@ -775,7 +962,6 @@ public final class SpeechService: ObservableObject {
                 dictationEnabled = false; updateSuggestionMonitoring()
                 markPerformance(.modelsUnloaded); resourceReadout.stateChanged(); scheduleTimer()
             }
-            unloading = nil
         }
     }
 
@@ -784,12 +970,11 @@ public final class SpeechService: ObservableObject {
     /// The dictation shortcut went down. Listening: the hold begins at once. Paused with the models loaded: the microphone
     /// starts for this hold, in a session of its own, and the hold begins when it is up. A release before then stops it again.
     func holdBegan() {
-        guard !switchingInput, !preparingUpdate else { return }
+        guard !recording.isBlocked, !recording.isQuitting, !switchingInput, !preparingUpdate else { return }
         if canHoldDictation { dictation.begin(); return }
         // Unload Models waits for the last hold to settle; a new one must not start the microphone under it.
-        guard microphoneOff, unloading == nil else { return }
-        // Cleared before the start task runs, so a Resume in the meantime still counts.
-        if !pausedHold.isStarting { listeningRequestedDuringHold = false }
+        guard microphoneOff, unloading == nil, !recording.isUnloading else { return }
+        guard mutateRecording({ $0.beginHoldOnly(modelsLoaded: modelsLoaded, dictationActive: dictation.isActive) }) else { return }
         pausedHold.begin()
     }
 
@@ -819,20 +1004,23 @@ public final class SpeechService: ObservableObject {
     }
 
     private func startHoldCapture() async throws {
+        if let failure = recording.startupFailure { throw JotError.message(failure) }
+        guard !recording.isQuitting else { return }
         let token = lifecycle.generation
-        guard lifecycle.acceptsWork(token), !diagnosticActive, !pauseRequested, !ambientEnabled else {
+        guard lifecycle.acceptsWork(token), !diagnosticActive, recording.isHoldOnlyStarting, !ambientEnabled else {
             throw JotError.message("The microphone cannot start for dictation right now.")
         }
         guard await requestMic() else { throw JotError.message("Microphone permission is required.") }
-        guard lifecycle.acceptsWork(token), !pauseRequested, !ambientEnabled, !Task.isCancelled else { return }
-        guard try await capture.startRetrying(shouldContinue: { lifecycle.acceptsWork(token) && !pauseRequested && !Task.isCancelled }) else { return }
+        guard lifecycle.acceptsWork(token), recording.isHoldOnlyStarting, !ambientEnabled, !Task.isCancelled else { return }
+        guard try await capture.startRetrying(shouldContinue: { lifecycle.acceptsWork(token) && recording.isHoldOnlyStarting && !Task.isCancelled }) else { return }
         // Resume during a retry started listening in its own session with audio; the hold runs inside that one.
-        guard !ambientEnabled else { return }
+        guard !ambientEnabled, recording.isHoldOnlyStarting else { return }
         lastAudioAt = dependencies.now()
         guard !Task.isCancelled else { capture.stop(); return }
         // No audio file: a dictation of one voice needs no speaker pass.
         timeline.beginSession(at: dependencies.now(), withAudio: false)
-        ambientEnabled = true; updateKeepAwakeAssertion(); scheduleTimer()
+        guard mutateRecording({ $0.activateHoldOnly() }) else { capture.stop(); return }
+        updateKeepAwakeAssertion(); scheduleTimer()
         if !switchingInput { livePresentationRevision &+= 1 }
         recordEvent(.started, "Microphone started for a held dictation while paused.")
     }
@@ -841,19 +1029,38 @@ public final class SpeechService: ObservableObject {
     /// requested meanwhile, the microphone stays on and the session simply continues. Called by `pausedHold` after it has
     /// cleared its own state. After an automatic pause, the kept listening intent still waits for Resume.
     private func stopHoldCapture() {
-        let keepListening = ambientRequested && listeningRequestedDuringHold
-        listeningRequestedDuringHold = false
-        guard !keepListening, ambientEnabled || capture.running else { return }
-        capture.stop(); drainAudio()
-        timeline.flushAmbient(final: true)
-        timeline.endSessionAudio(runPass: false)
-        ambientEnabled = false; updateKeepAwakeAssertion(); scheduleTimer()
-        resourceReadout.stateChanged()
-        recordEvent(.paused, "Microphone stopped after the held dictation.")
-        transcriber.kick()
+        guard recording.isHoldOnly else { return }
+        let willStopActive: Bool
+        switch recording.phase {
+        case .holdOnly(.active, promoteToListening: false): willStopActive = true
+        default: willStopActive = false
+        }
+        if willStopActive {
+            capture.stop()
+            drainAudio()
+            timeline.flushAmbient(final: true)
+            timeline.endSessionAudio(runPass: false)
+        }
+        let decision = mutateRecording { $0.releaseHoldOnly() }
+        switch decision {
+        case .ignored, .keepListening:
+            return
+        case .startListeningAfterCancelledHoldStart:
+            if capture.running { capture.stop() }
+            restartMicrophone()
+        case .stopMicrophone:
+            if !willStopActive && capture.running { capture.stop() }
+            updateKeepAwakeAssertion(); scheduleTimer()
+            resourceReadout.stateChanged()
+            if willStopActive {
+                recordEvent(.paused, "Microphone stopped after the held dictation.")
+                transcriber.kick()
+            }
+        }
     }
 
     private func tick() {
+        guard !recording.isBlocked, !recording.isQuitting else { return }
         // Paused keeps the phase ready with the microphone stopped; nothing is drained then.
         if lifecycle.phase == .ready, ambientEnabled { drainAudio() }
         tickCount += 1
@@ -865,7 +1072,8 @@ public final class SpeechService: ObservableObject {
             let queued = transcriber.queuedAudioSeconds
             if transcriber.queuedSeconds != queued { transcriber.queuedSeconds = queued }
             if !pauseRequested, ambientEnabled || dictation.isActive, let lastAudioAt, now.timeIntervalSince(lastAudioAt) > 4 {
-                recordEvent(.inputStalled, "No microphone samples for more than four seconds."); pause(automatic: true); post(.microphoneStopped, "Microphone stopped delivering audio. Resume to reconnect; a capture gap occurred.")
+                recordEvent(.inputStalled, "No microphone samples for more than four seconds.")
+                pause(automatic: true, reason: .inputStalled)
             }
             if !pauseRequested, ambientEnabled, !dictation.isActive, !dictation.isPending,
                SessionSplit.shouldStart(silenceMinutes: newSessionAfterSilence,
@@ -896,7 +1104,7 @@ public final class SpeechService: ObservableObject {
         if let token = lifecycle.beginStart() { _ = lifecycle.finishStart(token, succeeded: true) }
         library.store = store
         speakers.tuningAudioKey = store.tuningAudioKey
-        ambientRequested = true; ambientEnabled = true
+        mutateRecording { $0.enterListeningForVerification() }
         timeline.beginSession(at: startedAt, withAudio: false)
     }
 
@@ -922,17 +1130,141 @@ public final class SpeechService: ObservableObject {
         await library.waitForReads()
     }
 
-    public func shutdown() {
-        resourceReadout.shutdown()
-        cleanup.shutdown(); usageReporter.stop()
-        if ambientEnabled { recordEvent(.stopped, "Application quit; capture ended.") }
-        inputChange?.cancel(); updateHandoff.cancelRecovery()
-        preparation?.cancel(); transcriber.cancel(); diagnostic?.cancel(); pausing?.cancel(); unloading?.cancel(); pausedHold.cancelStart()
+    /// Default bounded drain budget on ordinary Quit: enough for the final buffered chunk and store commit
+    /// to land, short enough that quitting never hangs.
+    public static let defaultQuitDrainTimeout: Duration = .seconds(2.5)
+    private static let quitStoreFlushGrace: Duration = .milliseconds(250)
+
+    @MainActor
+    private final class FlushSignal { var completed = false }
+
+    /// True when ordinary Quit has live capture, in-flight recognition/dictation, or pending store writes to drain.
+    public var needsTerminationDrain: Bool {
+        recording.needsDrain(
+            captureRunning: capture.running,
+            dictationActive: dictation.isActive,
+            dictationBusy: dictation.isBusy,
+            transcriberIdle: transcriber.isIdle,
+            storePendingCount: storeExecutor.pendingCount
+        )
+    }
+
+    /// Quick bounded drain on ordinary Quit: stops all intake synchronously, flushes buffered audio and any active
+    /// dictation hold into durable saves/recovery without late typing, waits within `timeout` for recognition and
+    /// store writes to commit, and finishes with `shutdown()`. Respects committed update handoffs and cancels sleep-resume.
+    public func drainForQuit(timeout: Duration = SpeechService.defaultQuitDrainTimeout) async {
+        if let existing = quitDrainTask {
+            await existing.value
+            return
+        }
+        if recording.isTerminated { return }
+        let wasCapturing = ambientEnabled
+        let wasDictating = dictation.isActive
+        let hasStore = library.store != nil
+
+        // Stop all intake and block late field typing synchronously before yielding.
+        capture.stop()
+        input.discardTarget()
+        input.disable()
+        dictationEnabled = false
+        dictation.releaseFieldEffects()
         suggestions.dismiss(action: .serviceStopped)
         typoFix.stop()
-        timer?.invalidate(); dictation.releaseFieldEffects(); input.disable(); capture.stop(); updateKeepAwakeAssertion(); server?.stop()
+        cleanup.shutdown()
+        cleanup.cancelDictationCleanup()
+        inputChange?.cancel(); inputChange = nil
+        updateHandoff.cancelRecovery()
+        preparation?.cancel()
+        diagnostic?.cancel()
+        unloading?.cancel()
+        _ = pausedHold.interrupt()
+        capture.resetInputSearch()
+
+        // Flush buffered audio while `ambientEnabled` is still true so `timeline.ingestAudio` accepts the
+        // tail and an active dictation's end offset covers it before entering `.quitting`.
+        if wasCapturing || capture.bufferedSampleCount > 0 {
+            drainAudio()
+            if wasCapturing { timeline.flushAmbient(final: true) }
+        }
+        if wasDictating {
+            dictation.end()
+            dictation.releaseFieldEffects()
+        }
+        if wasCapturing {
+            timeline.endSessionAudio(runPass: false)
+            if hasStore { recordEvent(.stopped, "Application quit; capture ended.") }
+        }
+
+        let decision = mutateRecording { $0.beginQuit() }
+        updateKeepAwakeAssertion()
+
+        switch decision {
+        case .alreadyTerminated:
+            return
+        case .alreadyQuitting:
+            if let existing = quitDrainTask { await existing.value }
+            return
+        case .beginDrain:
+            break
+        }
+
+        let task = Task { @MainActor in
+            let deadline = ContinuousClock.now + timeout
+            while ContinuousClock.now < deadline {
+                if lifecycle.phase == .ready { transcriber.kick() }
+                let transcriberSettled = transcriber.isIdle || transcriber.isStalled || lifecycle.phase != .ready
+                let dictationSettled = !dictation.isBusy
+                let pauseSettled = pausing == nil
+                if transcriberSettled && dictationSettled && pauseSettled { break }
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+            transcriber.cancel()
+            pausing?.cancel()
+            await flushStoreBounded(grace: Self.quitStoreFlushGrace)
+            shutdown()
+        }
+        quitDrainTask = task
+        await task.value
+        quitDrainTask = nil
+    }
+
+    private func flushStoreBounded(grace: Duration) async {
+        guard library.store != nil || storeExecutor.pendingCount > 0 else { return }
+        let signal = FlushSignal()
+        let operation = storeExecutor.submit { () }
+        let waiter = Task { @MainActor in
+            _ = try? await operation.value
+            signal.completed = true
+        }
+        let deadline = ContinuousClock.now + grace
+        while !signal.completed && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        waiter.cancel()
+    }
+
+    public func shutdown() {
+        guard !recording.isTerminated else { return }
+        let wasCapturing = ambientEnabled
+        let hadStore = library.store != nil
+        mutateRecording { $0.markTerminated() }
+        resourceReadout.shutdown()
+        cleanup.shutdown(); cleanup.cancelDictationCleanup(); usageReporter.stop()
+        if wasCapturing && hadStore { recordEvent(.stopped, "Application quit; capture ended.") }
+        inputChange?.cancel(); inputChange = nil; updateHandoff.cancelRecovery()
+        preparation?.cancel(); preparation = nil; transcriber.cancel(); diagnostic?.cancel(); diagnostic = nil
+        pausing?.cancel(); pausing = nil; unloading?.cancel(); unloading = nil; pausedHold.cancelStart()
+        heldBackHide?.cancel(); heldBackHide = nil; heldBackCard.hide()
+        suggestions.dismiss(action: .serviceStopped)
+        typoFix.stop()
+        timer?.invalidate(); timer = nil
+        dictation.releaseFieldEffects(); input.disable(); dictationEnabled = false
+        capture.stop(); updateKeepAwakeAssertion()
+        server?.stop(); server = nil
         capture.stopWatching()
         for observer in observers { NSWorkspace.shared.notificationCenter.removeObserver(observer); NotificationCenter.default.removeObserver(observer) }
+        observers.removeAll()
+        directoryLock = nil
     }
 
     func updateKeepAwakeAssertion() {

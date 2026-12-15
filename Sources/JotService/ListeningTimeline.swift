@@ -22,6 +22,8 @@ public final class ListeningTimeline: ObservableObject {
     private var ambient: [Float] = []
     /// The session's audio on disk for the speaker pass; nil while no ambient session runs.
     private var sessionAudio: SessionAudioFile?
+    /// Where session audio files are written; matches `SessionAudioPaths.directory` in production and follows `dependencies.dataDirectory()` in isolated checks.
+    var sessionAudioDirectory: URL = SessionAudioPaths.directory
     private var consecutiveSilentSamples = 0
     /// Whether the buffered audio has had a drain above the quiet level. Only such a buffer closes early on silence.
     private var heardSinceFlush = false
@@ -118,7 +120,7 @@ public final class ListeningTimeline: ObservableObject {
         invalidateSettingsCache()
         sessionID = UUID().uuidString; sessionStarted = start; ambientOffset = 0; activeSessionID = sessionID
         ambient = []; consecutiveSilentSamples = 0; heardSinceFlush = false; lastAmbientRowAt = nil
-        if withAudio, settings.bool(JotDefaultsKey.keepAudioForSpeakerPass) { sessionAudio = SessionAudioFile(sessionID: sessionID) }
+        if withAudio, settings.bool(JotDefaultsKey.keepAudioForSpeakerPass) { sessionAudio = SessionAudioFile(sessionID: sessionID, directory: sessionAudioDirectory) }
     }
 
     func ingestAudio(samples: [Float], dropped: Int, lastAudio: Date, rms: Float) {
