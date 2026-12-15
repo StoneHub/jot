@@ -1,14 +1,37 @@
 import Foundation
-import SQLCipher
 
 /// All database access is serialized by the connection's lock. No raw audio is stored.
 /// The file is encrypted with SQLCipher under `key`; a plaintext file from an earlier build is encrypted in place, once, before it is read.
 public final class TranscriptStore: @unchecked Sendable {
+    /// The earliest persisted format this build migrates forward from.
+    static let minimumSupportedFormat: Int64 = 7
     /// The format this build reads and writes, kept in the file's `PRAGMA user_version`: format 8's schema in an encrypted file.
     static let format: Int64 = 9
     /// The plaintext formats earlier builds wrote, which the one-time encryption accepts.
     static let plaintextFormats: Set<Int64> = [7, 8]
-    private let db: SQLiteConnection
+    /// Formats accepted on an encrypted file (7 and 8 can appear if a crash interrupted migration right after encryption).
+    static let supportedFormats: Set<Int64> = [7, 8, 9]
+
+    /// One explicit, ordered version transition applied inside the startup migration transaction.
+    struct Migration: Sendable {
+        let fromVersion: Int64
+        let toVersion: Int64
+        let name: String
+        let apply: @Sendable (SQLiteConnection) throws -> Void
+    }
+
+    /// Explicit version migration ladder from `minimumSupportedFormat` through `format`.
+    static let migrations: [Migration] = [
+        Migration(fromVersion: 7, toVersion: 8, name: "backfill-change-feed") { db in
+            // Rows saved at format 7 join the change feed once, in spoken order. The triggers keep it current from then on.
+            try db.execute("INSERT INTO transcript_changes(transcript_id) SELECT t.id FROM transcripts t WHERE NOT EXISTS (SELECT 1 FROM transcript_changes c WHERE c.transcript_id = t.id) ORDER BY (t.started_at + t.start_seconds), t.id")
+        },
+        Migration(fromVersion: 8, toVersion: 9, name: "commit-encrypted-format-9") { db in
+            try db.execute("PRAGMA user_version=\(TranscriptStore.format)")
+        },
+    ]
+
+    let db: SQLiteConnection
     let databaseURL: URL
     let key: StoreKey
     public let generation: String
@@ -20,7 +43,7 @@ public final class TranscriptStore: @unchecked Sendable {
     private static let maxTrackedWordMutations = 64
 
     static func unsupported(_ version: Int64) -> StoreError {
-        .invalid("Saved history is in unsupported format \(version). This version of Jot reads formats 7 through \(Self.format). Your history has been preserved; open it with a compatible version of Jot.")
+        .invalid("Saved history is in unsupported format \(version). This version of Jot reads formats \(Self.minimumSupportedFormat) through \(Self.format). Your history has been preserved; open it with a compatible version of Jot.")
     }
 
     /// True when `directory` holds a database this build cannot read without its key: not a plaintext file of an earlier build and not empty.
@@ -48,32 +71,50 @@ public final class TranscriptStore: @unchecked Sendable {
         // main file's header could mistake an older header for the current format.
         // A plaintext file is encrypted first, in place, keeping its format for the steps below.
         let version: Int64
+        let isFresh: Bool
         if exists {
             if try StoreEncryption.isPlaintext(databaseURL) { try StoreEncryption.encrypt(databaseURL, key: key) }
             let inspection = try SQLiteConnection(url: databaseURL, key: key, readOnly: true)
             defer { inspection.close() }
             version = try Self.unlocked { try inspection.integer("PRAGMA user_version") }
             let empty = try inspection.integer("SELECT COUNT(*) FROM sqlite_master") == 0
-            guard empty || version == Self.format || Self.plaintextFormats.contains(version) else { throw Self.unsupported(version) }
-        } else { version = 0 }
+            guard empty || Self.supportedFormats.contains(version) else { throw Self.unsupported(version) }
+            isFresh = empty
+        } else {
+            version = 0
+            isFresh = true
+        }
         let connection = try SQLiteConnection(url: databaseURL, key: key)
         db = connection
-        // Schema, migration and format commit together. Run one by one, a crash after the tables but before the format left a version-0 file that every later launch refused.
+        // Schema, version migrations and format commit together. Run one by one, a crash after the tables
+        // but before the format left a version-0 file that every later launch refused.
+        try Self.migrate(connection, from: version, isFresh: isFresh)
+        guard let generation = try connection.queryOne(
+            "SELECT generation FROM transcript_feed_identity WHERE singleton = 1",
+            map: { try $0.string(0) }
+        ) else {
+            throw StoreError.database("Missing transcript feed identity")
+        }
+        self.generation = generation
+    }
+
+    private static func migrate(_ connection: SQLiteConnection, from initialVersion: Int64, isFresh: Bool) throws {
         try connection.transaction {
             try connection.execute(Self.schema)
             try connection.execute(TranscriptChangeFeed.schema)
             try SessionSummaryRows.prepare(connection)
-            if version == 7 {
-                // Rows saved at format 7 join the change feed once, in spoken order. The triggers keep it current from then on.
-                try connection.execute("INSERT INTO transcript_changes(transcript_id) SELECT t.id FROM transcripts t WHERE NOT EXISTS (SELECT 1 FROM transcript_changes c WHERE c.transcript_id = t.id) ORDER BY (t.started_at + t.start_seconds), t.id")
+            if isFresh {
+                try connection.execute("PRAGMA user_version=\(Self.format)")
+            } else {
+                var current = initialVersion
+                for step in Self.migrations where step.fromVersion == current {
+                    try step.apply(connection)
+                    current = step.toVersion
+                }
+                guard current == Self.format else { throw Self.unsupported(initialVersion) }
             }
             try TranscriptChangeFeed.pruneDeletions(connection)
-            try connection.execute("PRAGMA user_version=\(Self.format)")
         }
-        let identity = try connection.prepare("SELECT generation FROM transcript_feed_identity WHERE singleton = 1")
-        defer { sqlite3_finalize(identity) }
-        guard sqlite3_step(identity) == SQLITE_ROW, let generation = connection.column(identity, 0) else { throw connection.error() }
-        self.generation = generation
     }
 
     /// The first read of an encrypted file says "file is not a database" when the key is wrong; the person needs to hear about the key, not SQLite.
@@ -88,13 +129,14 @@ public final class TranscriptStore: @unchecked Sendable {
         [databaseURL.path + "-wal", databaseURL.path + "-shm", databaseURL.path]
     }
 
-    /// Every table and index. Opening an existing database changes nothing, since each statement is IF NOT EXISTS; a table added here (such as usage_counters or user_voice) needs no format change, because older builds of the same format ignore it. SpeakerPassStore, PeopleStore and UserVoiceStore use their tables over connections of their own.
+    /// Every table and index. Opening an existing database changes nothing, since each statement is IF NOT EXISTS; additive format-9 tables and indexes (such as usage_counters, user_voice, or transcript_dictation_time) need no format change, because older builds of the same format ignore them. SpeakerPassStore, PeopleStore and UserVoiceStore share this store's connection.
     /// A session speaker's embedding is 256 Float32 little-endian, the size WeSpeaker produces, and its duration is that speaker's total speech in the session. A person's embedding is the same kind of vector at unit length, and sample_count is how many were averaged into it.
     static let schema = """
         CREATE TABLE IF NOT EXISTS transcripts (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, started_at REAL NOT NULL, start_seconds REAL NOT NULL, end_seconds REAL NOT NULL, text TEXT NOT NULL, speaker_id TEXT, mode TEXT NOT NULL CHECK(mode IN ('ambient','dictation')));
         CREATE INDEX IF NOT EXISTS transcript_absolute_time ON transcripts((started_at + start_seconds) DESC, id DESC);
         CREATE INDEX IF NOT EXISTS transcript_session_time ON transcripts(session_id, (started_at + start_seconds), id);
         CREATE INDEX IF NOT EXISTS transcript_ambient_end ON transcripts((started_at + end_seconds)) WHERE mode = 'ambient';
+        CREATE INDEX IF NOT EXISTS transcript_dictation_time ON transcripts((started_at + start_seconds) DESC, id DESC) WHERE mode = 'dictation';
         CREATE TABLE IF NOT EXISTS speaker_labels (session_id TEXT NOT NULL, speaker_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(session_id,speaker_id));
         CREATE TABLE IF NOT EXISTS capture_events (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, timestamp REAL NOT NULL, kind TEXT NOT NULL, detail TEXT NOT NULL, duration_seconds REAL CHECK(duration_seconds >= 0));
         CREATE INDEX IF NOT EXISTS capture_event_time ON capture_events(timestamp DESC,id DESC);
@@ -150,9 +192,7 @@ public final class TranscriptStore: @unchecked Sendable {
     public func deleteDictationAttempt(id: String) throws {
         try db.locked {
             try deletion {
-                let stmt = try db.prepare("DELETE FROM dictation_attempts WHERE id = ?")
-                defer { sqlite3_finalize(stmt) }
-                db.bind(id, to: 1, in: stmt); try db.finish(stmt)
+                try db.run("DELETE FROM dictation_attempts WHERE id = ?", [.text(id)])
             }
         }
     }
@@ -234,7 +274,7 @@ public final class TranscriptStore: @unchecked Sendable {
     public func search(_ query: String, mode: String? = nil, limit: Int = 50, offset: Int = 0) throws -> [Transcript] {
         try db.locked {
             let escaped = query.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "%", with: "\\%").replacingOccurrences(of: "_", with: "\\_")
-            return try rows(where: "WHERE COALESCE(r.text,t.text) LIKE ? ESCAPE '\\'" + modeClause(mode), value: "%" + escaped + "%", limit: clamp(limit), offset: offset)
+            return try rows(where: "WHERE COALESCE(r.text,t.text) LIKE ? ESCAPE '\\'" + modeClause(mode), params: [.text("%" + escaped + "%")], limit: clamp(limit), offset: offset)
         }
     }
 
@@ -255,29 +295,22 @@ public final class TranscriptStore: @unchecked Sendable {
         try db.locked {
             let cutoff = now.addingTimeInterval(-window).timeIntervalSince1970
             let clause = """
-                WHERE (t.started_at + t.start_seconds) >= CAST(? AS REAL)
-                  AND (t.started_at + t.start_seconds) <= \(now.timeIntervalSince1970)
+                WHERE (t.started_at + t.start_seconds) >= ?
+                  AND (t.started_at + t.start_seconds) <= ?
                 """
-            let selected = try rows(where: clause, value: String(cutoff), limit: 200, offset: 0)
+            let selected = try rows(where: clause, params: [.double(cutoff), .double(now.timeIntervalSince1970)], limit: 200, offset: 0)
             var title: String?
             if let session = selected.first(where: { $0.mode == "ambient" })?.sessionID {
-                let stmt = try db.prepare("SELECT title FROM session_titles WHERE session_id = ?")
-                defer { sqlite3_finalize(stmt) }
-                db.bind(session, to: 1, in: stmt)
-                if sqlite3_step(stmt) == SQLITE_ROW { title = db.column(stmt, 0) }
+                title = try db.queryOne("SELECT title FROM session_titles WHERE session_id = ?", [.text(session)], map: { try $0.string(0) })
             }
             var userSpeakers: Set<String> = []
             if let userVoice, userVoice.trusted {
-                for session in Set(selected.filter { $0.mode == "ambient" }.map(\.sessionID)).sorted() {
-                    let stmt = try db.prepare("SELECT speaker_id,embedding FROM session_speakers WHERE session_id = ?")
-                    defer { sqlite3_finalize(stmt) }
-                    db.bind(session, to: 1, in: stmt)
-                    while true {
-                        let status = sqlite3_step(stmt)
-                        if status == SQLITE_DONE { break }
-                        guard status == SQLITE_ROW else { throw db.error() }
-                        if userVoice.matches(SpeakerPassStore.floats(db.blob(stmt, 1))) {
-                            userSpeakers.insert(SuggestionContext.userSpeakerKey(session: session, speaker: db.column(stmt, 0)!))
+                try db.withStatement("SELECT speaker_id,embedding FROM session_speakers WHERE session_id = ?") { stmt in
+                    for session in Set(selected.filter { $0.mode == "ambient" }.map(\.sessionID)).sorted() {
+                        try stmt.forEach([.text(session)]) { row in
+                            if userVoice.matches(SpeakerPassStore.floats(try row.blob(1))) {
+                                userSpeakers.insert(SuggestionContext.userSpeakerKey(session: session, speaker: try row.string(0)))
+                            }
                         }
                     }
                 }
@@ -292,11 +325,15 @@ public final class TranscriptStore: @unchecked Sendable {
                           limit: Int = HeardSpeech.candidateLimit) throws -> [Transcript] {
         try db.locked {
             let clause = """
-                WHERE (t.started_at + t.start_seconds) >= CAST(? AS REAL)
-                  AND (t.started_at + t.start_seconds) <= \(now.timeIntervalSince1970) AND t.mode = 'ambient'
+                WHERE (t.started_at + t.start_seconds) >= ?
+                  AND (t.started_at + t.start_seconds) <= ? AND t.mode = 'ambient'
                 """
-            return try rows(where: clause, value: String(now.addingTimeInterval(-lookback).timeIntervalSince1970),
-                            limit: max(1, limit), offset: 0)
+            return try rows(
+                where: clause,
+                params: [.double(now.addingTimeInterval(-lookback).timeIntervalSince1970), .double(now.timeIntervalSince1970)],
+                limit: max(1, limit),
+                offset: 0
+            )
         }
     }
 
@@ -304,23 +341,20 @@ public final class TranscriptStore: @unchecked Sendable {
     public func suggestionRowsUnchanged(_ expected: [Transcript]) throws -> Bool {
         try db.locked {
             for row in expected {
-                guard try rows(where: "WHERE t.id = ?", value: row.id, limit: 1, offset: 0).first == row else { return false }
+                guard try rows(where: "WHERE t.id = ?", params: [.text(row.id)], limit: 1, offset: 0).first == row else { return false }
             }
             return true
         }
     }
 
     public func recent(mode: String? = nil, limit: Int = 50, offset: Int = 0) throws -> [Transcript] {
-        try db.locked { try rows(where: mode == nil ? "" : "WHERE 1=1" + modeClause(mode), value: nil, limit: clamp(limit), offset: offset) }
+        try db.locked { try rows(where: modeWhereClause(mode), limit: clamp(limit), offset: offset) }
     }
 
     /// How many rows of one kind exist, for the sidebar counts; nil counts both kinds.
     public func count(mode: String? = nil) throws -> Int {
         try db.locked {
-            let stmt = try db.prepare("SELECT COUNT(*) FROM transcripts t WHERE 1=1" + modeClause(mode))
-            defer { sqlite3_finalize(stmt) }
-            guard sqlite3_step(stmt) == SQLITE_ROW else { throw db.error() }
-            return Int(sqlite3_column_int64(stmt, 0))
+            Int(try db.integer("SELECT COUNT(*) FROM transcripts t" + modeWhereClause(mode)))
         }
     }
 
@@ -328,13 +362,17 @@ public final class TranscriptStore: @unchecked Sendable {
         switch mode { case "dictation"?: return " AND t.mode = 'dictation'"; case "ambient"?: return " AND t.mode = 'ambient'"; default: return "" }
     }
 
+    private func modeWhereClause(_ mode: String?) -> String {
+        switch mode { case "dictation"?: return " WHERE t.mode = 'dictation'"; case "ambient"?: return " WHERE t.mode = 'ambient'"; default: return "" }
+    }
+
     /// Every row of one session in spoken order (absolute start time, then id), for Live, Sessions, and export. One query on the session's time index. Unbounded, so an all-day session exports whole; the IPC server refuses a response over its frame limit rather than this read cutting the start off.
     public func session(id: String) throws -> [Transcript] {
-        try db.locked { try rows(where: "WHERE t.session_id = ?", value: id, limit: -1, offset: 0, oldestFirst: true) }
+        try db.locked { try rows(where: "WHERE t.session_id = ?", params: [.text(id)], limit: -1, offset: 0, oldestFirst: true) }
     }
 
     public func read(id: String) throws -> Transcript? {
-        try db.locked { try rows(where: "WHERE t.id = ?", value: id, limit: 1, offset: 0).first }
+        try db.locked { try rows(where: "WHERE t.id = ?", params: [.text(id)], limit: 1, offset: 0).first }
     }
 
     /// Reads any existing rows matching `ids` in a single query per batch, returning each unique matching row once in store order.
@@ -350,17 +388,8 @@ public final class TranscriptStore: @unchecked Sendable {
                 let chunk = Array(unique[offset..<min(offset + chunkSize, unique.count)])
                 offset += chunk.count
                 let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
-                let stmt = try db.prepare("SELECT t.id,t.session_id,t.started_at,t.start_seconds,t.end_seconds,COALESCE(r.text,t.text),t.speaker_id,t.mode,l.name FROM transcripts t LEFT JOIN transcript_readable r ON r.transcript_id=t.id LEFT JOIN speaker_labels l ON t.session_id=l.session_id AND t.speaker_id=l.speaker_id WHERE t.id IN (\(placeholders)) ORDER BY (t.started_at + t.start_seconds) DESC,t.id DESC")
-                defer { sqlite3_finalize(stmt) }
-                for (index, id) in chunk.enumerated() {
-                    db.bind(id, to: Int32(index + 1), in: stmt)
-                }
-                while true {
-                    let status = sqlite3_step(stmt)
-                    if status == SQLITE_DONE { break }
-                    guard status == SQLITE_ROW else { throw db.error() }
-                    result.append(Transcript(id: db.column(stmt, 0)!, sessionID: db.column(stmt, 1)!, startedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2)), startSeconds: sqlite3_column_double(stmt, 3), endSeconds: sqlite3_column_double(stmt, 4), text: db.column(stmt, 5)!, speakerID: db.column(stmt, 6), mode: db.column(stmt, 7)!, speakerLabel: db.column(stmt, 8)))
-                }
+                let sql = "\(Self.transcriptSelect) WHERE t.id IN (\(placeholders)) ORDER BY (t.started_at + t.start_seconds) DESC,t.id DESC"
+                result.append(contentsOf: try db.query(sql, chunk.map(SQLiteValue.text), map: Self.transcript(from:)))
             }
             if unique.count > chunkSize {
                 result.sort(by: LibraryRows.isNewer)
@@ -392,11 +421,14 @@ public final class TranscriptStore: @unchecked Sendable {
     public func setTitle(sessionID: String, title: String) throws {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         try db.locked {
-            let stmt = try db.prepare(trimmed.isEmpty ? "DELETE FROM session_titles WHERE session_id = ?" : "INSERT INTO session_titles(session_id,title) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET title=excluded.title")
-            defer { sqlite3_finalize(stmt) }
-            db.bind(sessionID, to: 1, in: stmt)
-            if !trimmed.isEmpty { db.bind(String(trimmed.prefix(200)), to: 2, in: stmt) }
-            guard sqlite3_step(stmt) == SQLITE_DONE else { throw db.error() }
+            if trimmed.isEmpty {
+                try db.run("DELETE FROM session_titles WHERE session_id = ?", [.text(sessionID)])
+            } else {
+                try db.run(
+                    "INSERT INTO session_titles(session_id,title) VALUES(?,?) ON CONFLICT(session_id) DO UPDATE SET title=excluded.title",
+                    [.text(sessionID), .text(String(trimmed.prefix(200)))]
+                )
+            }
         }
     }
 
@@ -436,13 +468,9 @@ public final class TranscriptStore: @unchecked Sendable {
     public func deleteSession(id: String) throws {
         try db.locked {
             try deletion {
-                let attempts = try db.prepare("DELETE FROM dictation_attempts WHERE session_id = ?")
-                defer { sqlite3_finalize(attempts) }
-                db.bind(id, to: 1, in: attempts); try db.finish(attempts)
+                try db.run("DELETE FROM dictation_attempts WHERE session_id = ?", [.text(id)])
                 for table in ["transcripts", "session_summaries", "session_titles", "speaker_labels", "capture_events", "session_speakers", "session_segments"] {
-                    let stmt = try db.prepare("DELETE FROM \(table) WHERE session_id = ?")
-                    defer { sqlite3_finalize(stmt) }
-                    db.bind(id, to: 1, in: stmt); try db.finish(stmt)
+                    try db.run("DELETE FROM \(table) WHERE session_id = ?", [.text(id)])
                 }
             }
         }
@@ -450,28 +478,31 @@ public final class TranscriptStore: @unchecked Sendable {
 
     /// A displayed history card may contain several original rows.
     public func deleteTranscripts(ids: [String]) throws {
+        let uniqueIDs = Set(ids)
+        guard !uniqueIDs.isEmpty else { return }
         try db.locked {
             try deletion {
                 var sessions = Set<String>()
-                for id in Set(ids) {
-                    let attempt = try db.prepare("DELETE FROM dictation_attempts WHERE id = ?")
-                    defer { sqlite3_finalize(attempt) }
-                    db.bind(id, to: 1, in: attempt); try db.finish(attempt)
-                    let find = try db.prepare("SELECT session_id FROM transcripts WHERE id = ?")
-                    defer { sqlite3_finalize(find) }
-                    db.bind(id, to: 1, in: find)
-                    let status = sqlite3_step(find)
-                    if status == SQLITE_ROW { sessions.insert(db.column(find, 0)!) }
-                    else if status != SQLITE_DONE { throw db.error() }
-                    let stmt = try db.prepare("DELETE FROM transcripts WHERE id = ?")
-                    defer { sqlite3_finalize(stmt) }
-                    db.bind(id, to: 1, in: stmt); try db.finish(stmt)
+                try db.withStatement("DELETE FROM dictation_attempts WHERE id = ?") { attempt in
+                    try db.withStatement("SELECT session_id FROM transcripts WHERE id = ?") { find in
+                        try db.withStatement("DELETE FROM transcripts WHERE id = ?") { remove in
+                            for id in uniqueIDs {
+                                try attempt.run([.text(id)])
+                                if let session = try find.queryOne([.text(id)], map: { try $0.string(0) }) {
+                                    sessions.insert(session)
+                                }
+                                try remove.run([.text(id)])
+                            }
+                        }
+                    }
                 }
-                for session in sessions {
+                if !sessions.isEmpty {
                     for table in ["session_titles", "speaker_labels", "capture_events", "session_speakers", "session_segments"] {
-                        let stmt = try db.prepare("DELETE FROM \(table) WHERE session_id = ? AND NOT EXISTS (SELECT 1 FROM transcripts WHERE session_id = ?)")
-                        defer { sqlite3_finalize(stmt) }
-                        db.bind(session, to: 1, in: stmt); db.bind(session, to: 2, in: stmt); try db.finish(stmt)
+                        try db.withStatement("DELETE FROM \(table) WHERE session_id = ? AND NOT EXISTS (SELECT 1 FROM transcripts WHERE session_id = ?)") { cleanup in
+                            for session in sessions {
+                                try cleanup.run([.text(session), .text(session)])
+                            }
+                        }
                     }
                 }
             }
@@ -526,35 +557,43 @@ public final class TranscriptStore: @unchecked Sendable {
 
     public func metrics() throws -> StoreMetrics {
         try db.locked {
-            let stmt = try db.prepare("SELECT COUNT(*),COUNT(DISTINCT session_id) FROM transcripts")
-            defer { sqlite3_finalize(stmt) }
-            guard sqlite3_step(stmt) == SQLITE_ROW else { throw db.error() }
+            guard let counts = try db.queryOne("SELECT COUNT(*),COUNT(DISTINCT session_id) FROM transcripts", map: {
+                (try $0.int(0), try $0.int(1))
+            }) else {
+                throw StoreError.database("Could not read store metrics")
+            }
             var bytes: Int64 = 0
             for path in Self.files(of: databaseURL) {
                 let attrs = try? FileManager.default.attributesOfItem(atPath: path)
                 bytes += (attrs?[.size] as? NSNumber)?.int64Value ?? 0
             }
-            return StoreMetrics(transcriptCount: Int(sqlite3_column_int64(stmt, 0)), sessionCount: Int(sqlite3_column_int64(stmt, 1)), databaseBytes: bytes)
+            return StoreMetrics(transcriptCount: counts.0, sessionCount: counts.1, databaseBytes: bytes)
         }
     }
 
+    private static let transcriptSelect = "SELECT t.id,t.session_id,t.started_at,t.start_seconds,t.end_seconds,COALESCE(r.text,t.text),t.speaker_id,t.mode,l.name FROM transcripts t LEFT JOIN transcript_readable r ON r.transcript_id=t.id LEFT JOIN speaker_labels l ON t.session_id=l.session_id AND t.speaker_id=l.speaker_id"
+
+    private static func transcript(from row: SQLiteRow) throws -> Transcript {
+        Transcript(
+            id: try row.string(0),
+            sessionID: try row.string(1),
+            startedAt: try row.date(2),
+            startSeconds: try row.double(3),
+            endSeconds: try row.double(4),
+            text: try row.string(5),
+            speakerID: try row.optionalString(6),
+            mode: try row.string(7),
+            speakerLabel: try row.optionalString(8)
+        )
+    }
+
     /// Newest first unless `oldestFirst`. A negative limit reads every matching row.
-    private func rows(where clause: String, value: String?, limit: Int, offset: Int, oldestFirst: Bool = false) throws -> [Transcript] {
+    private func rows(where clause: String = "", params: [SQLiteValue] = [], limit: Int, offset: Int, oldestFirst: Bool = false) throws -> [Transcript] {
         let order = oldestFirst ? "ASC" : "DESC"
-        let stmt = try db.prepare("SELECT t.id,t.session_id,t.started_at,t.start_seconds,t.end_seconds,COALESCE(r.text,t.text),t.speaker_id,t.mode,l.name FROM transcripts t LEFT JOIN transcript_readable r ON r.transcript_id=t.id LEFT JOIN speaker_labels l ON t.session_id=l.session_id AND t.speaker_id=l.speaker_id \(clause) ORDER BY (t.started_at + t.start_seconds) \(order),t.id \(order) LIMIT ? OFFSET ?")
-        defer { sqlite3_finalize(stmt) }
-        var index: Int32 = 1
-        if let value { db.bind(value, to: index, in: stmt); index += 1 }
-        sqlite3_bind_int(stmt, index, Int32(limit))
-        sqlite3_bind_int64(stmt, index + 1, Int64(max(0, offset)))
-        var result: [Transcript] = []
-        while true {
-            let status = sqlite3_step(stmt)
-            if status == SQLITE_DONE { break }
-            guard status == SQLITE_ROW else { throw db.error() }
-            result.append(Transcript(id: db.column(stmt, 0)!, sessionID: db.column(stmt, 1)!, startedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2)), startSeconds: sqlite3_column_double(stmt, 3), endSeconds: sqlite3_column_double(stmt, 4), text: db.column(stmt, 5)!, speakerID: db.column(stmt, 6), mode: db.column(stmt, 7)!, speakerLabel: db.column(stmt, 8)))
-        }
-        return result
+        let trimmedClause = clause.trimmingCharacters(in: .whitespacesAndNewlines)
+        let whereSQL = trimmedClause.isEmpty ? "" : " \(trimmedClause)"
+        let sql = "\(Self.transcriptSelect)\(whereSQL) ORDER BY (t.started_at + t.start_seconds) \(order),t.id \(order) LIMIT ? OFFSET ?"
+        return try db.query(sql, params + [.int(limit), .int(max(0, offset))], map: Self.transcript(from:))
     }
 
     private func clamp(_ limit: Int) -> Int { max(1, min(200, limit)) }

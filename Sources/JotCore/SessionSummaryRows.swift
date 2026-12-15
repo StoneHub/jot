@@ -1,5 +1,4 @@
 import Foundation
-import SQLCipher
 
 /// Materialized ambient session aggregates maintained atomically by SQLite triggers on `transcripts`.
 /// Appends update the active session in O(1); deletes and time-changing updates mark only the affected
@@ -60,23 +59,17 @@ enum SessionSummaryRows {
             if !dirty.isEmpty {
                 try db.transaction { try refresh(db, sessionIDs: dirty) }
             }
-            let stmt = try db.prepare("""
+            return try db.query(
+                """
                 SELECT s.session_id, s.started_at, s.last_transcript_at, s.transcript_count, t.title
                 FROM session_summaries s
                 LEFT JOIN session_titles t ON t.session_id = s.session_id
                 ORDER BY s.last_transcript_at DESC, s.session_id
                 LIMIT ?
-                """)
-            defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_int(stmt, 1, Int32(limit))
-            var result: [TranscriptSession] = []
-            while true {
-                let status = sqlite3_step(stmt)
-                if status == SQLITE_DONE { break }
-                guard status == SQLITE_ROW else { throw db.error() }
-                result.append(session(from: stmt, db: db))
-            }
-            return result
+                """,
+                [.int(limit)],
+                map: Self.session(from:)
+            )
         }
     }
 
@@ -84,39 +77,30 @@ enum SessionSummaryRows {
     /// Caller holds the lock and an open write transaction.
     static func refresh(_ db: SQLiteConnection, sessionIDs: [String]) throws {
         guard !sessionIDs.isEmpty else { return }
-        let select = try db.prepare("SELECT MIN(started_at), MAX(started_at + end_seconds), COUNT(*) FROM transcripts WHERE mode = 'ambient' AND session_id = ?")
-        defer { sqlite3_finalize(select) }
-        let upsert = try db.prepare("""
-            INSERT INTO session_summaries(session_id, started_at, last_transcript_at, transcript_count, dirty)
-            VALUES(?, ?, ?, ?, 0)
-            ON CONFLICT(session_id) DO UPDATE SET
-              started_at = excluded.started_at,
-              last_transcript_at = excluded.last_transcript_at,
-              transcript_count = excluded.transcript_count,
-              dirty = 0
-            """)
-        defer { sqlite3_finalize(upsert) }
-        let remove = try db.prepare("DELETE FROM session_summaries WHERE session_id = ?")
-        defer { sqlite3_finalize(remove) }
-
-        for id in Set(sessionIDs) {
-            sqlite3_reset(select)
-            db.bind(id, to: 1, in: select)
-            guard sqlite3_step(select) == SQLITE_ROW else { throw db.error() }
-            let count = sqlite3_column_int64(select, 2)
-            if count == 0 {
-                sqlite3_reset(remove)
-                db.bind(id, to: 1, in: remove)
-                try db.finish(remove)
-            } else {
-                let startedAt = sqlite3_column_double(select, 0)
-                let lastAt = sqlite3_column_double(select, 1)
-                sqlite3_reset(upsert)
-                db.bind(id, to: 1, in: upsert)
-                sqlite3_bind_double(upsert, 2, startedAt)
-                sqlite3_bind_double(upsert, 3, lastAt)
-                sqlite3_bind_int64(upsert, 4, count)
-                try db.finish(upsert)
+        try db.withStatement("SELECT MIN(started_at), MAX(started_at + end_seconds), COUNT(*) FROM transcripts WHERE mode = 'ambient' AND session_id = ?") { select in
+            try db.withStatement("""
+                INSERT INTO session_summaries(session_id, started_at, last_transcript_at, transcript_count, dirty)
+                VALUES(?, ?, ?, ?, 0)
+                ON CONFLICT(session_id) DO UPDATE SET
+                  started_at = excluded.started_at,
+                  last_transcript_at = excluded.last_transcript_at,
+                  transcript_count = excluded.transcript_count,
+                  dirty = 0
+                """) { upsert in
+                try db.withStatement("DELETE FROM session_summaries WHERE session_id = ?") { remove in
+                    for id in Set(sessionIDs) {
+                        guard let aggregate = try select.queryOne([.text(id)], map: { row in
+                            (startedAt: try row.optionalDouble(0), lastAt: try row.optionalDouble(1), count: try row.int64(2))
+                        }) else {
+                            throw StoreError.database("Could not recompute session summary")
+                        }
+                        if aggregate.count == 0 {
+                            try remove.run([.text(id)])
+                        } else if let startedAt = aggregate.startedAt, let lastAt = aggregate.lastAt {
+                            try upsert.run([.text(id), .double(startedAt), .double(lastAt), .int(aggregate.count)])
+                        }
+                    }
+                }
             }
         }
     }
@@ -124,70 +108,52 @@ enum SessionSummaryRows {
     /// Reference full-SQL aggregate query over `transcripts` for parity verification in tests.
     static func fullSQLSessions(_ db: SQLiteConnection, limit: Int) throws -> [TranscriptSession] {
         try db.locked {
-            let stmt = try db.prepare("\(fullSessionSelect) GROUP BY t.session_id ORDER BY MAX(t.started_at + t.end_seconds) DESC, t.session_id LIMIT ?")
-            defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_int(stmt, 1, Int32(limit))
-            var result: [TranscriptSession] = []
-            while true {
-                let status = sqlite3_step(stmt)
-                if status == SQLITE_DONE { break }
-                guard status == SQLITE_ROW else { throw db.error() }
-                result.append(session(from: stmt, db: db))
-            }
-            return result
+            try db.query(
+                "\(fullSessionSelect) GROUP BY t.session_id ORDER BY MAX(t.started_at + t.end_seconds) DESC, t.session_id LIMIT ?",
+                [.int(limit)],
+                map: Self.session(from:)
+            )
         }
     }
 
     /// Reference full-SQL aggregate query for one session, for parity verification in tests.
     static func fullSQLSummary(_ db: SQLiteConnection, id: String) throws -> TranscriptSession? {
         try db.locked {
-            let stmt = try db.prepare("\(fullSessionSelect) AND t.session_id = ? GROUP BY t.session_id")
-            defer { sqlite3_finalize(stmt) }
-            db.bind(id, to: 1, in: stmt)
-            let status = sqlite3_step(stmt)
-            if status == SQLITE_DONE { return nil }
-            guard status == SQLITE_ROW else { throw db.error() }
-            return session(from: stmt, db: db)
+            try db.queryOne(
+                "\(fullSessionSelect) AND t.session_id = ? GROUP BY t.session_id",
+                [.text(id)],
+                map: Self.session(from:)
+            )
         }
     }
 
     private static let fullSessionSelect = "SELECT t.session_id, MIN(t.started_at), MAX(t.started_at + t.end_seconds), COUNT(*), s.title FROM transcripts t LEFT JOIN session_titles s ON s.session_id = t.session_id WHERE t.mode = 'ambient'"
 
     private static func readRow(_ db: SQLiteConnection, id: String) throws -> (session: TranscriptSession, dirty: Bool)? {
-        let stmt = try db.prepare("""
+        try db.queryOne(
+            """
             SELECT s.session_id, s.started_at, s.last_transcript_at, s.transcript_count, t.title, s.dirty
             FROM session_summaries s
             LEFT JOIN session_titles t ON t.session_id = s.session_id
             WHERE s.session_id = ?
-            """)
-        defer { sqlite3_finalize(stmt) }
-        db.bind(id, to: 1, in: stmt)
-        let status = sqlite3_step(stmt)
-        if status == SQLITE_DONE { return nil }
-        guard status == SQLITE_ROW else { throw db.error() }
-        return (session(from: stmt, db: db), sqlite3_column_int(stmt, 5) != 0)
+            """,
+            [.text(id)]
+        ) { row in
+            (try Self.session(from: row), try row.bool(5))
+        }
     }
 
     private static func dirtySessionIDs(_ db: SQLiteConnection) throws -> [String] {
-        let stmt = try db.prepare("SELECT session_id FROM session_summaries WHERE dirty = 1")
-        defer { sqlite3_finalize(stmt) }
-        var ids: [String] = []
-        while true {
-            let status = sqlite3_step(stmt)
-            if status == SQLITE_DONE { break }
-            guard status == SQLITE_ROW else { throw db.error() }
-            ids.append(db.column(stmt, 0)!)
-        }
-        return ids
+        try db.query("SELECT session_id FROM session_summaries WHERE dirty = 1") { try $0.string(0) }
     }
 
-    private static func session(from stmt: OpaquePointer, db: SQLiteConnection) -> TranscriptSession {
+    private static func session(from row: SQLiteRow) throws -> TranscriptSession {
         TranscriptSession(
-            sessionID: db.column(stmt, 0)!,
-            startedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 1)),
-            lastTranscriptAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 2)),
-            transcriptCount: Int(sqlite3_column_int64(stmt, 3)),
-            title: db.column(stmt, 4)
+            sessionID: try row.string(0),
+            startedAt: try row.date(1),
+            lastTranscriptAt: try row.date(2),
+            transcriptCount: try row.int(3),
+            title: try row.optionalString(4)
         )
     }
 }

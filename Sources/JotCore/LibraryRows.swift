@@ -1,6 +1,6 @@
 import Foundation
 
-/// The newest rows and the Sessions list the screens show. A read takes them from the store in full; after that, the rows each recognition block saves and the cleaned text each phrase applies are folded in without reading the store again, so a block's work follows the block, not how much has been saved. Any other edit to saved rows (a delete, a regroup, a speaker name, a title) reads them in full again.
+/// The newest rows and the Sessions list the screens show. A read takes them from the store in full; after that, each committed recognition block is folded in via `addCommitted` using a single batch read plus O(1) session summary lookups, and phrase cleanup updates text in place without re-reading the store. Any other edit to saved rows (a delete, a regroup, a speaker name, a title) reads them in full again.
 public struct LibraryRows: Sendable {
     public static let recentLimit = 20
     public static let sessionLimit = 200
@@ -25,21 +25,6 @@ public struct LibraryRows: Sendable {
         sessionsAreCurrent = false
         sessions = try store?.sessions(limit: Self.sessionLimit) ?? []
         sessionsAreCurrent = true
-    }
-
-    /// Rows a recognition block has just saved to `store`, as the block built them. Reads only the speaker names of their sessions, and the summary of a session the list does not hold yet.
-    public mutating func add(_ saved: [Transcript], savedTo store: TranscriptStore) throws {
-        guard !saved.isEmpty else { return }
-        do {
-            let rows = try Self.stored(saved, labels: store.labels(sessionID:))
-            if recentIsCurrent { recent = Self.newest(rows, merging: recent, limit: Self.recentLimit) }
-            else { try readRecent(from: store) }
-            if sessionsAreCurrent { sessions = try Self.sessions(sessions, adding: rows, limit: Self.sessionLimit, summary: store.sessionSummary(id:)) }
-            else { try readSessions(from: store) }
-        } catch {
-            recentIsCurrent = false; sessionsAreCurrent = false
-            throw error
-        }
     }
 
     /// Folds a committed block after an asynchronous read. Another snapshot may
@@ -115,18 +100,6 @@ public struct LibraryRows: Sendable {
         recent = Self.replacing(texts, in: recent)
     }
 
-    /// Rows as the store reads them back: named from their session's speaker names, and dated by the seconds the store keeps.
-    public static func stored(_ rows: [Transcript], labels: (String) throws -> [String: String]) rethrows -> [Transcript] {
-        var names: [String: [String: String]] = [:]
-        for session in Set(rows.filter { $0.speakerID != nil }.map(\.sessionID)) { names[session] = try labels(session) }
-        return rows.map { row in
-            var stored = row
-            stored.startedAt = Date(timeIntervalSince1970: row.startedAt.timeIntervalSince1970)
-            stored.speakerLabel = row.speakerID.flatMap { names[row.sessionID]?[$0] }
-            return stored
-        }
-    }
-
     /// The newest `limit` of `rows` (already newest first) and `saved`, in the store's order: absolute start, then id, both descending.
     public static func newest(_ saved: [Transcript], merging rows: [Transcript], limit: Int) -> [Transcript] {
         let replaced = Set(saved.map(\.id))
@@ -146,29 +119,5 @@ public struct LibraryRows: Sendable {
             guard let text = texts[row.id] else { return row }
             var cleaned = row; cleaned.text = text; return cleaned
         }
-    }
-
-    /// `sessions` with the ambient rows of `saved` counted in, in the store's order: latest row end, then session id. A session the list does not hold is read with `summary`, which already counts the saved rows.
-    public static func sessions(_ sessions: [TranscriptSession], adding saved: [Transcript], limit: Int,
-                                summary: (String) throws -> TranscriptSession?) rethrows -> [TranscriptSession] {
-        let ambient = saved.filter { $0.mode == "ambient" }
-        guard !ambient.isEmpty else { return sessions }
-        var result = sessions
-        for (id, rows) in Dictionary(grouping: ambient, by: \.sessionID) {
-            if let index = result.firstIndex(where: { $0.sessionID == id }) {
-                let held = result[index]
-                let starts = rows.map(\.startedAt.timeIntervalSince1970), ends = rows.map { $0.startedAt.timeIntervalSince1970 + $0.endSeconds }
-                result[index] = TranscriptSession(sessionID: id,
-                    startedAt: min(held.startedAt, Date(timeIntervalSince1970: starts.min()!)),
-                    lastTranscriptAt: max(held.lastTranscriptAt, Date(timeIntervalSince1970: ends.max()!)),
-                    transcriptCount: held.transcriptCount + rows.count, title: held.title)
-            } else if let read = try summary(id) {
-                result.append(read)
-            }
-        }
-        return Array(result.sorted { a, b in
-            if a.lastTranscriptAt != b.lastTranscriptAt { return a.lastTranscriptAt > b.lastTranscriptAt }
-            return a.sessionID.utf8.lexicographicallyPrecedes(b.sessionID.utf8)
-        }.prefix(limit))
     }
 }

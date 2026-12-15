@@ -148,4 +148,109 @@ final class TranscriptStoreTests: XCTestCase {
         }
         XCTAssertThrowsError(try store.appendEvent(CaptureEvent(sessionID: "a", kind: "gap", detail: String(repeating: "x", count: 2001))))
     }
+
+    func testSecondaryStoresShareSingleConnectionAndKeepItAlive() throws {
+        let store = try TranscriptStore(directory: directory, key: .scratch)
+        let people = try PeopleStore(sharing: store)
+        let pass = try SpeakerPassStore(sharing: store)
+        let voice = try UserVoiceStore(sharing: store)
+
+        // All secondary stores must reuse the exact same SQLiteConnection instance.
+        XCTAssertTrue(store.db === people.db, "PeopleStore must share TranscriptStore's SQLiteConnection")
+        XCTAssertTrue(store.db === pass.db, "SpeakerPassStore must share TranscriptStore's SQLiteConnection")
+        XCTAssertTrue(store.db === voice.db, "UserVoiceStore must share TranscriptStore's SQLiteConnection")
+
+        // Behavioral verification: query tracing on `store` observes statements run through all three secondary stores.
+        store.beginQueryMetrics()
+        let added = try people.add(name: "Ada", embedding: [1, 0])
+        XCTAssertEqual(try people.list().map(\.id), [added.id])
+        try pass.replace(sessionID: "s1", result: SpeakerPassResult(segments: [(speaker: "S1", start: 0, end: 2)], speakers: ["S1": [1, 0]], durationSeconds: 2, processingSeconds: 0))
+        XCTAssertEqual(try pass.speakers(sessionID: "s1").map(\.speakerID), ["S1"])
+        _ = try voice.learn([0, 1], heldSeconds: 20)
+        XCTAssertEqual(voice.load()?.sampleCount, 1)
+        let metrics = store.endQueryMetrics()
+        XCTAssertGreaterThanOrEqual(metrics.statements, 6, "Queries across PeopleStore, SpeakerPassStore, and UserVoiceStore must execute on the shared connection")
+
+        // ARC lifetime safety: releasing a temporary TranscriptStore leaves shared secondary stores operational.
+        let detachedDir = directory.appendingPathComponent("detached")
+        let detachedPeople: PeopleStore
+        let detachedPass: SpeakerPassStore
+        let detachedVoice: UserVoiceStore
+        do {
+            let temporary = try TranscriptStore(directory: detachedDir, key: .scratch)
+            detachedPeople = try PeopleStore(sharing: temporary)
+            detachedPass = try SpeakerPassStore(sharing: temporary)
+            detachedVoice = try UserVoiceStore(sharing: temporary)
+            XCTAssertTrue(detachedPeople.db === detachedPass.db)
+            XCTAssertTrue(detachedPeople.db === detachedVoice.db)
+        }
+        _ = try detachedPeople.add(name: "Grace", embedding: [0, 1])
+        XCTAssertEqual(try detachedPeople.list().map(\.name), ["Grace"])
+        try detachedPass.replace(sessionID: "s2", result: SpeakerPassResult(segments: [(speaker: "S2", start: 0, end: 1)], speakers: ["S2": [0, 1]], durationSeconds: 1, processingSeconds: 0))
+        XCTAssertEqual(try detachedPass.segments(sessionID: "s2").count, 1)
+        _ = try detachedVoice.learn([1, 0], heldSeconds: 15)
+        XCTAssertEqual(detachedVoice.load()?.sampleCount, 1)
+    }
+
+    func testTypedStatementAndRowLifetimeGuardPreventsUseAfterStepOrFinalize() throws {
+        let store = try TranscriptStore(directory: directory, key: .scratch)
+        try store.append(transcript("row-1", text: "first"))
+        try store.append(transcript("row-2", text: "second", seconds: 3))
+
+        try store.db.locked {
+            var escapedFirstRow: SQLiteRow?
+            var seenIDs: [String] = []
+            try store.db.forEach("SELECT id FROM transcripts ORDER BY id") { row in
+                if let previous = escapedFirstRow {
+                    XCTAssertThrowsError(try previous.string(0), "Row from a prior step must be rejected once statement advances")
+                } else {
+                    escapedFirstRow = row
+                }
+                seenIDs.append(try row.string(0))
+            }
+            XCTAssertEqual(seenIDs, ["row-1", "row-2"])
+            let stashedFromForEach = try XCTUnwrap(escapedFirstRow)
+            XCTAssertThrowsError(try stashedFromForEach.string(0), "Escaped row must be rejected after statement finalizes")
+
+            var escapedSingleRow: SQLiteRow?
+            let firstID = try store.db.queryOne("SELECT id FROM transcripts ORDER BY id LIMIT 1") { row -> String in
+                escapedSingleRow = row
+                return try row.string(0)
+            }
+            XCTAssertEqual(firstID, "row-1")
+            let stashedFromQueryOne = try XCTUnwrap(escapedSingleRow)
+            XCTAssertThrowsError(try stashedFromQueryOne.string(0), "Escaped queryOne row must be rejected after return")
+
+            // Typed NULL checks, out-of-range columns, empty non-null blob round-trip, and parameter-count validation.
+            try store.db.forEach("SELECT NULL, NULL, NULL, NULL") { row in
+                XCTAssertTrue(try row.isNull(0))
+                XCTAssertNil(try row.optionalString(0))
+                XCTAssertThrowsError(try row.string(0))
+                XCTAssertNil(try row.optionalInt64(1))
+                XCTAssertThrowsError(try row.int64(1))
+                XCTAssertNil(try row.optionalDouble(2))
+                XCTAssertThrowsError(try row.double(2))
+                XCTAssertNil(try row.optionalBlob(3))
+                XCTAssertThrowsError(try row.blob(3))
+                XCTAssertThrowsError(try row.string(4))
+            }
+
+            let emptyBlob = try store.db.queryOne("SELECT ?", [.blob(Data())]) { row -> Data in
+                XCTAssertFalse(try row.isNull(0), "Empty Data() must bind as zero-length blob, not NULL")
+                return try row.blob(0)
+            }
+            XCTAssertEqual(emptyBlob, Data())
+
+            XCTAssertThrowsError(try store.db.query("SELECT ?, ?", [.text("only-one")], map: { try $0.string(0) }))
+
+            // Statement reuse via `withStatement` clears bindings between runs.
+            try store.db.withStatement("UPDATE transcripts SET speaker_id = ? WHERE id = ?") { stmt in
+                try stmt.run([.text("S9"), .text("row-1")])
+                try stmt.run([.null, .text("row-2")])
+            }
+        }
+
+        XCTAssertEqual(try store.read(id: "row-1")?.speakerID, "S9")
+        XCTAssertNil(try store.read(id: "row-2")?.speakerID)
+    }
 }

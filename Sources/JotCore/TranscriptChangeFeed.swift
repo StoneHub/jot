@@ -1,5 +1,4 @@
 import Foundation
-import SQLCipher
 
 /// The transcript change feed: its tables and triggers, and the paged read behind `TranscriptStore.changes`.
 /// The store passes its connection after checking the arguments and clamping the limit.
@@ -49,7 +48,11 @@ enum TranscriptChangeFeed {
             let size = limit
             // A filtered follower needs its session's last deletion. A global follower needs only the id's latest state:
             // suppress old-session tombstones while that id is live, or retain just its newest deletion when it is gone.
-            let stmt = try db.prepare("""
+            var rows: [TranscriptChange] = []
+            var deleted: [TranscriptDeletion] = []
+            var sequences: [Int64] = []
+            try db.forEach(
+                """
                 SELECT c.seq,t.id,t.session_id,t.started_at,t.start_seconds,t.end_seconds,COALESCE(r.text,t.text),t.speaker_id,t.mode,l.name,0
                 FROM transcript_changes c JOIN transcripts t ON t.id=c.transcript_id LEFT JOIN transcript_readable r ON r.transcript_id=t.id
                 LEFT JOIN speaker_labels l ON t.session_id=l.session_id AND t.speaker_id=l.speaker_id
@@ -61,25 +64,28 @@ enum TranscriptChangeFeed {
                   AND NOT EXISTS (SELECT 1 FROM transcript_deletions newer WHERE newer.transcript_id = d.transcript_id AND newer.seq > d.seq
                     AND (?3 IS NULL OR newer.session_id = ?3))
                 ORDER BY 1 LIMIT ?4
-                """)
-            defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_int64(stmt, 1, start)
-            sqlite3_bind_int64(stmt, 2, head)
-            db.bind(sessionID, to: 3, in: stmt)
-            sqlite3_bind_int(stmt, 4, Int32(size + 1))
-            var rows: [TranscriptChange] = []
-            var deleted: [TranscriptDeletion] = []
-            var sequences: [Int64] = []
-            while true {
-                let status = sqlite3_step(stmt)
-                if status == SQLITE_DONE { break }
-                guard status == SQLITE_ROW else { throw db.error() }
-                let sequence = sqlite3_column_int64(stmt, 0)
+                """,
+                [.int(start), .int(head), .optionalText(sessionID), .int(size + 1)]
+            ) { row in
+                let sequence = try row.int64(0)
                 sequences.append(sequence)
-                if sqlite3_column_int(stmt, 10) == 1 {
-                    deleted.append(TranscriptDeletion(id: db.column(stmt, 1)!, sessionID: db.column(stmt, 2)!, sequence: sequence))
+                if try row.bool(10) {
+                    deleted.append(TranscriptDeletion(id: try row.string(1), sessionID: try row.string(2), sequence: sequence))
                 } else {
-                    rows.append(TranscriptChange(Transcript(id: db.column(stmt, 1)!, sessionID: db.column(stmt, 2)!, startedAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3)), startSeconds: sqlite3_column_double(stmt, 4), endSeconds: sqlite3_column_double(stmt, 5), text: db.column(stmt, 6)!, speakerID: db.column(stmt, 7), mode: db.column(stmt, 8)!, speakerLabel: db.column(stmt, 9)), sequence: sequence))
+                    rows.append(TranscriptChange(
+                        Transcript(
+                            id: try row.string(1),
+                            sessionID: try row.string(2),
+                            startedAt: try row.date(3),
+                            startSeconds: try row.double(4),
+                            endSeconds: try row.double(5),
+                            text: try row.string(6),
+                            speakerID: try row.optionalString(7),
+                            mode: try row.string(8),
+                            speakerLabel: try row.optionalString(9)
+                        ),
+                        sequence: sequence
+                    ))
                 }
             }
             let hasMore = sequences.count > size
@@ -95,26 +101,16 @@ enum TranscriptChangeFeed {
 
     /// Keep tombstones bounded so deleted sessions cannot grow the table indefinitely. Caller holds the lock.
     static func pruneDeletions(_ db: SQLiteConnection, keeping limit: Int = maxRetainedDeletions) throws {
-        let cutoffStmt = try db.prepare("SELECT seq FROM transcript_deletions ORDER BY seq DESC LIMIT 1 OFFSET ?1")
-        defer { sqlite3_finalize(cutoffStmt) }
-        sqlite3_bind_int(cutoffStmt, 1, Int32(max(0, limit)))
-        let status = sqlite3_step(cutoffStmt)
-        if status == SQLITE_DONE { return }
-        guard status == SQLITE_ROW else { throw db.error() }
-        let cutoff = sqlite3_column_int64(cutoffStmt, 0)
-        let deleteStmt = try db.prepare("DELETE FROM transcript_deletions WHERE seq <= ?1")
-        defer { sqlite3_finalize(deleteStmt) }
-        sqlite3_bind_int64(deleteStmt, 1, cutoff)
-        try db.finish(deleteStmt)
+        guard let cutoff = try db.queryOne(
+            "SELECT seq FROM transcript_deletions ORDER BY seq DESC LIMIT 1 OFFSET ?1",
+            [.int(max(0, limit))],
+            map: { try $0.int64(0) }
+        ) else { return }
+        try db.run("DELETE FROM transcript_deletions WHERE seq <= ?1", [.int(cutoff)])
     }
 
     /// The newest change sequence ever assigned; 0 before the first row. Caller holds the lock.
     static func currentHead(_ db: SQLiteConnection) throws -> Int64 {
-        let stmt = try db.prepare("SELECT seq FROM sqlite_sequence WHERE name = 'transcript_changes'")
-        defer { sqlite3_finalize(stmt) }
-        let status = sqlite3_step(stmt)
-        if status == SQLITE_DONE { return 0 }
-        guard status == SQLITE_ROW else { throw db.error() }
-        return sqlite3_column_int64(stmt, 0)
+        try db.queryOne("SELECT seq FROM sqlite_sequence WHERE name = 'transcript_changes'", map: { try $0.int64(0) }) ?? 0
     }
 }

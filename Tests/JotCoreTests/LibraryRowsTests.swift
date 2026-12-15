@@ -2,7 +2,7 @@ import XCTest
 import SQLCipher
 @testable import JotCore
 
-/// Recent rows and Sessions fold in each recognition block's saved rows instead of reading the store again. Every fold must leave what a full read would return.
+/// Recent rows and Sessions fold in each committed recognition block instead of reading the store again. Every fold must leave what a full read would return.
 final class LibraryRowsTests: XCTestCase {
     private var directory: URL!
     /// A start time with sub-second digits, as the recognizer's clock gives, so a date that does not round-trip through the store shows.
@@ -21,12 +21,13 @@ final class LibraryRowsTests: XCTestCase {
     private func assertMatchesFullRead(_ rows: LibraryRows, _ store: TranscriptStore, _ step: String, file: StaticString = #filePath, line: UInt = #line) throws {
         XCTAssertEqual(rows.recent, try store.recent(limit: LibraryRows.recentLimit), "recent rows after \(step)", file: file, line: line)
         XCTAssertEqual(rows.sessions, try store.sessions(limit: LibraryRows.sessionLimit), "sessions after \(step)", file: file, line: line)
+        XCTAssertEqual(rows.sessions, try store.fullSQLSessions(limit: LibraryRows.sessionLimit), "full SQL sessions after \(step)", file: file, line: line)
     }
 
-    /// Saves one block's rows and folds them in, as the recognition worker does.
+    /// Saves one block's rows and folds them in through `addCommitted`, as `SessionLibrary.didSave` does.
     private func block(_ saved: [Transcript], into rows: inout LibraryRows, _ store: TranscriptStore) throws {
         for transcript in saved { try store.append(transcript) }
-        try rows.add(saved, savedTo: store)
+        try rows.addCommitted(saved, savedTo: store)
     }
 
     func testDelayedCommittedBlockUsesCurrentTextAndCountsEachIDOnce() throws {
@@ -130,7 +131,7 @@ final class LibraryRowsTests: XCTestCase {
         try assertMatchesFullRead(rows, store, "a failed fold, then a block")
     }
 
-    func testDictationRowsFoldIntoTheDictationsPage() throws {
+    func testDictationRowsMergeAndReplaceInTheDictationsPage() throws {
         let store = try TranscriptStore(directory: directory, key: .scratch)
         for index in 0..<60 {
             try store.append(row("d\(index)", session: "dictation-\(index)", at: Double(index) * 3, mode: "dictation"))
@@ -138,79 +139,170 @@ final class LibraryRowsTests: XCTestCase {
         }
         let page = 51
         var found = try store.recent(mode: "dictation", limit: page)
+        XCTAssertEqual(try store.count(mode: "dictation"), 60)
         for index in 60..<64 {
             let saved = [row("d\(index)", session: "dictation-\(index)", at: Double(index) * 3, mode: "dictation")]
             for transcript in saved { try store.append(transcript) }
-            found = try LibraryRows.newest(LibraryRows.stored(saved, labels: store.labels(sessionID:)), merging: found, limit: page)
+            let committed = try store.read(ids: saved.map(\.id))
+            found = LibraryRows.newest(committed, merging: found, limit: page)
             XCTAssertEqual(found, try store.recent(mode: "dictation", limit: page))
         }
+        XCTAssertEqual(try store.count(mode: "dictation"), 64)
         let cleaned = ["d63": "Cleaned."]
         try store.setReadablePhrase(["Cleaned."], for: [found[0]])
         XCTAssertEqual(LibraryRows.replacing(cleaned, in: found), try store.recent(mode: "dictation", limit: page))
     }
 
-    /// Issue #71: a block's main-thread work stays under a millisecond at 7,000 rows and does not grow when the store doubles. The full read it replaces is timed alongside for the record.
-    func testABlockCostsUnderAMillisecondAndDoesNotGrowWithTheStore() throws {
-        var medians: [Int: Double] = [:]
-        for size in [7_000, 14_000] {
-            let folder = directory.appendingPathComponent("\(size)")
+    /// Issue #413: deterministic SQLite work and parity on a seeded encrypted store for `addCommitted`,
+    /// `count(mode: "dictation")`, and dictation pagination (`recent(mode: "dictation", ...)`).
+    /// Growing ambient history 4x must not grow `addCommitted` or dictation count/page SQLite work.
+    func testAddCommittedAndDictationQueriesUseBoundedSQLiteWorkOnSeededEncryptedStore() throws {
+        struct Measurement {
+            let addCommitted: SQLiteQueryMetrics
+            let dictationCount: SQLiteQueryMetrics
+            let dictationPage: SQLiteQueryMetrics
+        }
+
+        let dictationCount = 100
+        let expectedDictationIDs = (0..<dictationCount).reversed().map { String(format: "dict-%03d", $0) }
+        let blocks = 30
+
+        func measure(ambientCount: Int) throws -> Measurement {
+            let folder = directory.appendingPathComponent("seeded-\(ambientCount)")
             let store = try TranscriptStore(directory: folder, key: .scratch)
-            seed(size, into: folder)
+            try seedEncrypted(ambientCount: ambientCount, dictationCount: dictationCount, into: store)
+            XCTAssertFalse(try StoreEncryption.isPlaintext(folder.appendingPathComponent("transcripts.sqlite3")),
+                           "Seeded store must remain encrypted on disk")
+
+            // Verify query plans use the dictation partial index for both count and page reads.
+            let countPlan = try store.db.locked {
+                try store.db.query("EXPLAIN QUERY PLAN SELECT COUNT(*) FROM transcripts t WHERE t.mode = 'dictation'") {
+                    try $0.string(3)
+                }
+            }
+            XCTAssertTrue(countPlan.contains { $0.contains("transcript_dictation_time") },
+                          "count(mode: dictation) must use transcript_dictation_time: \(countPlan)")
+            let pagePlan = try store.db.locked {
+                try store.db.query("""
+                    EXPLAIN QUERY PLAN
+                    SELECT t.id,t.session_id,t.started_at,t.start_seconds,t.end_seconds,COALESCE(r.text,t.text),t.speaker_id,t.mode,l.name
+                    FROM transcripts t
+                    LEFT JOIN transcript_readable r ON r.transcript_id=t.id
+                    LEFT JOIN speaker_labels l ON t.session_id=l.session_id AND t.speaker_id=l.speaker_id
+                    WHERE t.mode = 'dictation'
+                    ORDER BY (t.started_at + t.start_seconds) DESC,t.id DESC
+                    LIMIT 51 OFFSET 0
+                    """) { try $0.string(3) }
+            }
+            XCTAssertTrue(pagePlan.contains { $0.contains("transcript_dictation_time") },
+                          "recent(mode: dictation) must use transcript_dictation_time: \(pagePlan)")
+
+            // 1. Dictation count and paginated reads (all ambient rows are newer than dictations, worst-case without partial index).
+            store.beginQueryMetrics()
+            let counted = try store.count(mode: "dictation")
+            let countMetrics = store.endQueryMetrics()
+            XCTAssertEqual(counted, dictationCount)
+
+            store.beginQueryMetrics()
+            let page1 = try store.recent(mode: "dictation", limit: 51, offset: 0)
+            let pageMetrics = store.endQueryMetrics()
+            let page2 = try store.recent(mode: "dictation", limit: 51, offset: 50)
+            XCTAssertEqual(page1.count, 51)
+            XCTAssertEqual(page2.count, dictationCount - 50)
+            XCTAssertEqual(page1[50].id, page2[0].id, "Lookahead row at offset 50 must match start of page 2")
+            XCTAssertEqual(Array(page1.prefix(50)).map(\.id) + page2.map(\.id), expectedDictationIDs)
+            XCTAssertTrue((page1 + page2).allSatisfy { $0.mode == "dictation" })
+
+            // 2. Real `addCommitted` path across 30 blocks on a seeded store.
             try store.label(sessionID: "live", speakerID: "S1", name: "Ada")
             var rows = LibraryRows()
-            try rows.readRecent(from: store); try rows.readSessions(from: store)
-            var folds: [Double] = [], reads: [Double] = []
-            for index in 0..<60 {
-                let saved = [row("block-\(index)-a", session: "live", at: 100_000 + Double(index) * 3),
-                             row("block-\(index)-b", session: "live", at: 100_001 + Double(index) * 3, speaker: "S2")]
+            try rows.readRecent(from: store)
+            try rows.readSessions(from: store)
+            var addMetrics = SQLiteQueryMetrics()
+            for index in 0..<blocks {
+                let offset = 1_000_000 + Double(index) * 3
+                let saved = [
+                    row("block-\(index)-a", session: "live", at: offset),
+                    row("block-\(index)-b", session: "live", at: offset + 1.5, speaker: "S2"),
+                ]
                 for transcript in saved { try store.append(transcript) }
-                let start = DispatchTime.now().uptimeNanoseconds
-                try rows.add(saved, savedTo: store)
-                folds.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
-                // What each block read before: recent rows, events, the Dictations page and count, and Sessions.
-                let before = DispatchTime.now().uptimeNanoseconds
-                _ = try store.recent(limit: 20); _ = try store.events(limit: 50)
-                _ = try store.recent(mode: "dictation", limit: 51); _ = try store.count(mode: "dictation")
-                _ = try store.sessions(limit: 200)
-                reads.append(Double(DispatchTime.now().uptimeNanoseconds - before) / 1_000_000)
+                store.beginQueryMetrics()
+                try rows.addCommitted(saved, savedTo: store)
+                let m = store.endQueryMetrics()
+                addMetrics.statements += m.statements
+                addMetrics.rowsReturned += m.rowsReturned
+                addMetrics.fullscanSteps += m.fullscanSteps
+                addMetrics.vmSteps += m.vmSteps
             }
-            try assertMatchesFullRead(rows, store, "60 blocks on \(size) rows")
-            let fold = median(folds), read = median(reads)
-            medians[size] = fold
-            print(String(format: "LibraryRows at %d rows: fold %.3f ms per block (median of %d), full read %.3f ms", size, fold, folds.count, read))
-            XCTAssertLessThan(fold, 1, "A block's fold took \(fold) ms at \(size) rows")
+            try assertMatchesFullRead(rows, store, "\(blocks) committed blocks on \(ambientCount) seeded ambient rows")
+            return Measurement(addCommitted: addMetrics, dictationCount: countMetrics, dictationPage: pageMetrics)
         }
-        let small = medians[7_000]!, large = medians[14_000]!
-        XCTAssertLessThan(large, small * 2 + 0.1, "A block's fold grew with the store: \(small) ms at 7,000 rows, \(large) ms at 14,000")
+
+        let small = try measure(ambientCount: 2_000)
+        let large = try measure(ambientCount: 8_000)
+
+        // addCommitted: O(1) per block regardless of store size.
+        XCTAssertEqual(small.addCommitted.statements, Int64(blocks * 2), "Expected 2 statements/block (batch read + PK summary)")
+        XCTAssertEqual(large.addCommitted.statements, small.addCommitted.statements)
+        XCTAssertEqual(small.addCommitted.fullscanSteps, 0)
+        XCTAssertEqual(large.addCommitted.fullscanSteps, 0)
+        XCTAssertLessThan(Double(large.addCommitted.vmSteps), Double(small.addCommitted.vmSteps) * 1.15,
+                          "addCommitted VM steps grew with store size: 2k=\(small.addCommitted.vmSteps), 8k=\(large.addCommitted.vmSteps)")
+
+        // count(mode: "dictation"): scans only the dictation partial index, independent of 4x ambient growth.
+        XCTAssertEqual(small.dictationCount.statements, 1)
+        XCTAssertEqual(large.dictationCount.statements, 1)
+        XCTAssertEqual(large.dictationCount.fullscanSteps, small.dictationCount.fullscanSteps,
+                       "Dictation count scanned ambient rows: 2k=\(small.dictationCount.fullscanSteps), 8k=\(large.dictationCount.fullscanSteps)")
+        XCTAssertLessThanOrEqual(large.dictationCount.fullscanSteps, Int64(dictationCount))
+        XCTAssertLessThan(Double(large.dictationCount.vmSteps), Double(small.dictationCount.vmSteps) * 1.15,
+                          "Dictation count VM steps grew with ambient rows: 2k=\(small.dictationCount.vmSteps), 8k=\(large.dictationCount.vmSteps)")
+
+        // recent(mode: "dictation", limit: 51): walks only 51 partial-index entries, skipping all 8,000 newer ambient rows.
+        XCTAssertEqual(small.dictationPage.statements, 1)
+        XCTAssertEqual(large.dictationPage.statements, 1)
+        XCTAssertEqual(large.dictationPage.fullscanSteps, small.dictationPage.fullscanSteps,
+                       "Dictation page scanned ambient rows: 2k=\(small.dictationPage.fullscanSteps), 8k=\(large.dictationPage.fullscanSteps)")
+        XCTAssertLessThanOrEqual(large.dictationPage.fullscanSteps, 55)
+        XCTAssertLessThan(Double(large.dictationPage.vmSteps), Double(small.dictationPage.vmSteps) * 1.15,
+                          "Dictation page VM steps grew with ambient rows: 2k=\(small.dictationPage.vmSteps), 8k=\(large.dictationPage.vmSteps)")
     }
 
-    private func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] }
-
-    /// Writes `count` rows straight into the store's file in one transaction: ambient rows across 150 sessions with a dictation every tenth row.
-    private func seed(_ count: Int, into folder: URL) {
-        var db: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_scratch(folder.appendingPathComponent("transcripts.sqlite3").path, &db), SQLITE_OK)
-        defer { sqlite3_close(db) }
-        XCTAssertEqual(sqlite3_exec(db, "BEGIN", nil, nil, nil), SQLITE_OK)
-        var stmt: OpaquePointer?
-        XCTAssertEqual(sqlite3_prepare_v2(db, "INSERT INTO transcripts(id,session_id,started_at,start_seconds,end_seconds,text,speaker_id,mode) VALUES(?,?,?,?,?,?,?,?)", -1, &stmt, nil), SQLITE_OK)
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        for index in 0..<count {
-            let dictation = index % 10 == 0
-            let seconds = Double(index) * 4
-            sqlite3_reset(stmt)
-            sqlite3_bind_text(stmt, 1, "seed-\(index)", -1, transient)
-            sqlite3_bind_text(stmt, 2, dictation ? "dictation-\(index)" : "seed-session-\(index % 150)", -1, transient)
-            sqlite3_bind_double(stmt, 3, began.timeIntervalSince1970)
-            sqlite3_bind_double(stmt, 4, seconds)
-            sqlite3_bind_double(stmt, 5, seconds + 3)
-            sqlite3_bind_text(stmt, 6, "seeded row \(index) with a sentence of ordinary length for a spoken phrase", -1, transient)
-            if dictation { sqlite3_bind_null(stmt, 7) } else { sqlite3_bind_text(stmt, 7, "S\(index % 3 + 1)", -1, transient) }
-            sqlite3_bind_text(stmt, 8, dictation ? "dictation" : "ambient", -1, transient)
-            XCTAssertEqual(sqlite3_step(stmt), SQLITE_DONE)
+    /// Seeds `dictationCount` older dictations followed by `ambientCount` newer ambient rows across 150 sessions
+    /// directly inside one transaction on the encrypted store so triggers and partial indexes stay consistent.
+    private func seedEncrypted(ambientCount: Int, dictationCount: Int, into store: TranscriptStore) throws {
+        try store.db.locked {
+            try store.db.transaction {
+                try store.db.withStatement("INSERT INTO transcripts(id,session_id,started_at,start_seconds,end_seconds,text,speaker_id,mode) VALUES(?,?,?,?,?,?,?,?)") { stmt in
+                    for index in 0..<dictationCount {
+                        let seconds = Double(index) * 4
+                        try stmt.run([
+                            .text(String(format: "dict-%03d", index)),
+                            .text("dictation-\(index)"),
+                            .date(began),
+                            .double(seconds),
+                            .double(seconds + 2),
+                            .text("seeded dictation \(index)"),
+                            .null,
+                            .text("dictation"),
+                        ])
+                    }
+                    for index in 0..<ambientCount {
+                        let seconds = 10_000 + Double(index) * 4
+                        try stmt.run([
+                            .text("seed-\(index)"),
+                            .text("seed-session-\(index % 150)"),
+                            .date(began),
+                            .double(seconds),
+                            .double(seconds + 3),
+                            .text("seeded row \(index) with a sentence of ordinary length for a spoken phrase"),
+                            .text("S\(index % 3 + 1)"),
+                            .text("ambient"),
+                        ])
+                    }
+                }
+            }
         }
-        sqlite3_finalize(stmt)
-        XCTAssertEqual(sqlite3_exec(db, "COMMIT", nil, nil, nil), SQLITE_OK)
     }
 
     /// Renames a table over a second connection, so the store's next query of it fails, or works again.

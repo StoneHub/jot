@@ -1,5 +1,4 @@
 import Foundation
-import SQLCipher
 
 /// Turns the plaintext database earlier builds wrote (formats 7 and 8) into an encrypted one in the same place, once.
 /// SQLCipher's export copies every table with its rowids, every index and trigger, and the feed's AUTOINCREMENT
@@ -35,10 +34,7 @@ enum StoreEncryption {
             defer { source.close() }
             expected = try source.locked { try tableCounts(source) }
             // The key is bound, not quoted: SQLCipher reads `x'…'` from the value itself, and this build rejects double-quoted literals in expressions.
-            let attach = try source.prepare("ATTACH DATABASE ? AS encrypted KEY ?")
-            defer { sqlite3_finalize(attach) }
-            source.bind(work.path, to: 1, in: attach); source.bind(key.rawLiteral, to: 2, in: attach)
-            try source.finish(attach)
+            try source.run("ATTACH DATABASE ? AS encrypted KEY ?", [.text(work.path), .text(key.rawLiteral)])
             try source.execute("SELECT sqlcipher_export('encrypted')")
             try source.execute("PRAGMA encrypted.user_version = \(version)")
             try source.execute("DETACH DATABASE encrypted")
@@ -60,14 +56,8 @@ enum StoreEncryption {
 
     /// Rows per table, from the schema. Caller holds the lock.
     static func tableCounts(_ db: SQLiteConnection) throws -> [String: Int64] {
-        let stmt = try db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-        defer { sqlite3_finalize(stmt) }
-        var names: [String] = []
-        while true {
-            let status = sqlite3_step(stmt)
-            if status == SQLITE_DONE { break }
-            guard status == SQLITE_ROW, let name = db.column(stmt, 0) else { throw db.error() }
-            names.append(name)
+        let names = try db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name") {
+            try $0.string(0)
         }
         var counts: [String: Int64] = [:]
         for name in names { counts[name] = try db.integer("SELECT COUNT(*) FROM \"\(name.replacingOccurrences(of: "\"", with: "\"\""))\"") }

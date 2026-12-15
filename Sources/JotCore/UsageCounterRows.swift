@@ -1,5 +1,4 @@
 import Foundation
-import SQLCipher
 
 /// Text-free usage counts, one row per local day and counter name. Deleting history leaves them: they count what
 /// happened, not what is retained. Rows older than `retainedDays` are pruned on write.
@@ -23,17 +22,13 @@ enum UsageCounterRows {
         let today = day(date, calendar: calendar)
         try db.locked {
             try db.transaction {
-                let stmt = try db.prepare("INSERT INTO usage_counters(day,name,count) VALUES(?,?,1) ON CONFLICT(day,name) DO UPDATE SET count=count+1")
-                defer { sqlite3_finalize(stmt) }
-                for counter in counters {
-                    sqlite3_reset(stmt)
-                    db.bind(today, to: 1, in: stmt); db.bind(counter.name, to: 2, in: stmt)
-                    try db.finish(stmt)
+                let sql = "INSERT INTO usage_counters(day,name,count) VALUES(?,?,1) ON CONFLICT(day,name) DO UPDATE SET count=count+1"
+                try db.withStatement(sql) { statement in
+                    for counter in counters {
+                        try statement.run([.text(today), .text(counter.name)])
+                    }
                 }
-                let prune = try db.prepare("DELETE FROM usage_counters WHERE day < ?")
-                defer { sqlite3_finalize(prune) }
-                db.bind(day(oldest, calendar: calendar), to: 1, in: prune)
-                try db.finish(prune)
+                try db.run("DELETE FROM usage_counters WHERE day < ?", [.text(day(oldest, calendar: calendar))])
             }
         }
     }
@@ -46,15 +41,10 @@ enum UsageCounterRows {
     /// Counts by day key and name for the given days. Caller holds the lock.
     static func counts(_ db: SQLiteConnection, days: [String]) throws -> [String: [String: Int]] {
         guard let first = days.min(), let last = days.max() else { return [:] }
-        let stmt = try db.prepare("SELECT day,name,count FROM usage_counters WHERE day >= ? AND day <= ?")
-        defer { sqlite3_finalize(stmt) }
-        db.bind(first, to: 1, in: stmt); db.bind(last, to: 2, in: stmt)
         var result: [String: [String: Int]] = [:]
-        while true {
-            let status = sqlite3_step(stmt)
-            if status == SQLITE_DONE { break }
-            guard status == SQLITE_ROW else { throw db.error() }
-            result[db.column(stmt, 0)!, default: [:]][db.column(stmt, 1)!] = Int(sqlite3_column_int64(stmt, 2))
+        try db.forEach("SELECT day,name,count FROM usage_counters WHERE day >= ? AND day <= ?", [.text(first), .text(last)]) { row in
+            let day = try row.string(0), name = try row.string(1)
+            result[day, default: [:]][name] = try row.int(2)
         }
         return result
     }
