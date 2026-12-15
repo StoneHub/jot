@@ -205,6 +205,7 @@ struct RecoveryFlowChecks {
         try await checkLiveFollowsEdits(directory: directory)
         try await checkHeldWindows(directory: directory)
         try await checkInterruptedHold(directory: directory)
+        try await checkCoordinationSimplification(directory: directory)
         try await checkOptionalIntelligence(directory: directory)
         for failed in [false, true] {
             let inactive = SpeechService()

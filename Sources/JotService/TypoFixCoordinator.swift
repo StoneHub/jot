@@ -1,5 +1,4 @@
-import AppKit
-import ApplicationServices
+import Foundation
 import JotCore
 
 /// Fix typos: on an explicit shortcut press, reads the focused field once, asks the cleanup model to fix typing mistakes in
@@ -10,9 +9,10 @@ import JotCore
 ///
 /// The first double-tap of Fn in a field with text runs the same check as a preview (`check(then:)`): the fixes show on the
 /// card and Tab writes them. A second double-tap on that field goes on to a suggestion, whether Tab was pressed or not.
+/// Shared request, target, card, field-monitor, and checked-write guards live in `FieldAssist`.
 @MainActor
 final class TypoFixCoordinator {
-    private let input: DictationInput
+    let assist: FieldAssist
     private let model: ChosenModel
     private let countUsage: ([UsageCounter]) -> Void
     private let notice: (String) -> Void
@@ -20,14 +20,6 @@ final class TypoFixCoordinator {
     private let shortcutName: () -> String?
     /// The double tap that asks for a suggestion, as the card names it: "double-tap Fn" or "double-tap 🎤".
     private let suggestionGesture: () -> String
-    private let card = SuggestionCard()
-    private let gate = ModelCallGate(deadline: .seconds(30))
-    private var task: Task<Void, Never>? { didSet { updateTypingObservation() } }
-    private var hideTask: Task<Void, Never>?
-    private var monitorTask: Task<Void, Never>?
-    private var generation = 0
-    private var ownsTarget = false { didSet { input.typoFixOwnsTarget = ownsTarget } }
-    private var frame: CGRect?
     private var undo: Undo?
     private var requests = 0
     private var fixes = 0
@@ -37,8 +29,7 @@ final class TypoFixCoordinator {
 
     /// The fix just written, so a second press can reverse it. Only while its field still holds exactly the fixed value.
     private struct Undo {
-        let pid: pid_t
-        let field: AXUIElement
+        let target: FieldAssist.TargetIdentity
         let edit: TypoFixEdit
         let fixedValue: String
         let expires: ContinuousClock.Instant
@@ -62,8 +53,7 @@ final class TypoFixCoordinator {
     /// The field the last double-Fn check read, and a hash of its text so no copy of it is kept. The next request on that
     /// field, while it still hashes the same, goes straight to a suggestion. Typing, a click or another app ends it.
     private struct Step {
-        let pid: pid_t
-        let field: AXUIElement
+        let target: FieldAssist.TargetIdentity
         let valueHash: Int
         /// Written by Tab on a preview. If the spell checker still flags words there, the next double tap checks again.
         var afterFix = false
@@ -72,23 +62,24 @@ final class TypoFixCoordinator {
     private var step: Step? { didSet { updateTypingObservation() } }
     private var lastNotifiedTyping = false
     private func updateTypingObservation() {
-        let needed = task != nil || phase != nil || step != nil
+        let needed = assist.hasActiveRequest || phase != nil || step != nil
         guard needed != lastNotifiedTyping else { return }
         lastNotifiedTyping = needed
-        input.typoFixNeedsTypingEvents = needed
+        assist.setTypoFixNeedsTypingEvents(needed)
     }
     private var suggest: (() -> Void)?
     /// A check the model was asked for and whose outcome is not counted yet.
     private var previewCounted = false
     private var previewChecks = 0
     private var previewOutcome = "idle"
+    private var previewSawRequestingKey = false
     /// The double-Fn check stands between the user and a suggestion, so it takes less text and less time than a press.
     private static let previewMaximumCharacters = 800
     private static let previewDeadline: Duration = .seconds(8)
 
     /// Counts and codes only; never field or model text.
     var diagnostics: [String: Any] { ["requests": requests, "fixes": fixes, "outcome": outcome, "reason": reason,
-                                      "running": task != nil, "undoAvailable": undo != nil, "model": model.displayName,
+                                      "running": assist.hasActiveRequest, "undoAvailable": undo != nil, "model": model.displayName,
                                       "previewChecks": previewChecks, "previewOutcome": previewOutcome, "previewShowing": showsPreview] }
 
     /// A double-Fn preview is on the card, so Tab is the preview's.
@@ -97,40 +88,52 @@ final class TypoFixCoordinator {
         return false
     }
 
-    init(input: DictationInput, model: ChosenModel, countUsage: @escaping ([UsageCounter]) -> Void,
+    convenience init(input: DictationInput, model: ChosenModel, countUsage: @escaping ([UsageCounter]) -> Void,
+                     shortcutName: @escaping () -> String?, suggestionGesture: @escaping () -> String,
+                     notice: @escaping (String) -> Void) {
+        self.init(
+            assist: FieldAssist(input: input, role: .typoFix, gateDeadline: .seconds(30)),
+            model: model, countUsage: countUsage, shortcutName: shortcutName,
+            suggestionGesture: suggestionGesture, notice: notice
+        )
+    }
+
+    init(assist: FieldAssist, model: ChosenModel, countUsage: @escaping ([UsageCounter]) -> Void,
          shortcutName: @escaping () -> String?, suggestionGesture: @escaping () -> String,
          notice: @escaping (String) -> Void) {
-        self.input = input; self.model = model; self.countUsage = countUsage
-        self.shortcutName = shortcutName; self.suggestionGesture = suggestionGesture; self.notice = notice
+        self.assist = assist
+        self.model = model
+        self.countUsage = countUsage
+        self.shortcutName = shortcutName
+        self.suggestionGesture = suggestionGesture
+        self.notice = notice
+        self.assist.onRequestActivityChanged = { [weak self] in
+            self?.updateTypingObservation()
+        }
     }
-    isolated deinit { task?.cancel(); hideTask?.cancel(); monitorTask?.cancel() }
 
     /// The shortcut. `blocker` is why Jot cannot take a request now, in the words the card shows.
     func press(blocker: String?) {
         endPreview()
-        if task != nil { stop(); return }
+        if assist.hasActiveRequest { stop(); return }
         reset()
         requests += 1
         countUsage([.typoFixRequested])
         if let blocker {
             // Shown at the field when there is one, unless a dictation holds it: capturing would take the hold's field.
-            if !input.dictationOwnsTarget, (try? input.captureTarget()) != nil {
-                ownsTarget = true
-                frame = input.targetFrame(timeout: 0.005)
+            if !assist.dictationOwnsTarget, (try? assist.captureTarget()) != nil {
+                _ = assist.refreshFrame()
             }
             finish(.blocked, blocker)
             return
         }
-        do { try input.captureTarget() } catch {
+        do { try assist.captureTarget() } catch {
             finish(.unreadableField, "Fix typos: click into a text field first.")
             return
         }
-        ownsTarget = true
-        frame = input.targetFrame(timeout: 0.005)
-        let token = generation
-        task = Task { [weak self] in
+        _ = assist.refreshFrame()
+        assist.startRequest { [weak self] token in
             await self?.run(token: token)
-            if let self, token == self.generation { self.task = nil }
         }
     }
 
@@ -138,36 +141,31 @@ final class TypoFixCoordinator {
     /// a setting took over.
     func stop() {
         if endPreview() { return }
-        let running = task != nil
+        let running = assist.hasActiveRequest
         reset()
         if running { record(.cancelled) }
     }
 
     private func reset() {
-        generation += 1
-        task?.cancel(); task = nil
-        hideTask?.cancel(); hideTask = nil
-        monitorTask?.cancel(); monitorTask = nil
-        gate.cancel()
-        card.hide()
-        frame = nil
-        suggest = nil
         // A double-Fn check holds the suggestion keys for Escape and Tab; give them back.
-        if phase != nil { phase = nil; input.dismissSuggestionKeys() }
-        if ownsTarget { ownsTarget = false; input.clearTarget() }
+        let hadPreview = phase != nil
+        phase = nil
+        suggest = nil
+        previewSawRequestingKey = false
+        assist.reset(releaseKeys: hadPreview)
     }
 
     /// The user went on typing, focus left the field, or a dictation began before the fix was written.
     func interrupted() {
         if endPreview() { return }
-        guard task != nil else { return }
+        guard assist.hasActiveRequest else { return }
         reset()
         record(.fieldChanged)
     }
 
     private func run(token: Int) async {
-        let read = await input.readSuggestionField()
-        guard token == generation else { return }
+        let read = await assist.readField(token: token)
+        guard assist.isCurrent(token) else { return }
         guard let field = read else {
             finish(.unreadableField, "This field can't be read safely, so Jot left it alone.")
             return
@@ -187,11 +185,11 @@ final class TypoFixCoordinator {
         }
         show("Fixing typos…", action: "\(shortcutName() ?? "The shortcut") again to cancel", loading: true)
         let result = await correct(text, deadline: TypoFixPrompt.deadline(for: text))
-        guard token == generation else { return }
+        guard assist.isCurrent(token) else { return }
         switch result {
         case .output(let raw):
             let review = await Task.detached(priority: .userInitiated) { TypoFixReview.review(raw, source: text) }.value
-            guard token == generation else { return }
+            guard assist.isCurrent(token) else { return }
             switch review {
             case .unchanged:
                 finish(.unchanged, "No typos found.")
@@ -226,8 +224,8 @@ final class TypoFixCoordinator {
     private func correct(_ text: String, deadline: Duration) async -> ModelCallResult {
         let started = ContinuousClock.now
         let model = self.model
-        let first = await gate.call(TypoFixPrompt.request(for: text, flagged: TypoSpellCheck.flaggedWords(in: text)),
-                                    deadline: deadline) { try await model.generate($0) }
+        let first = await assist.gate.call(TypoFixPrompt.request(for: text, flagged: TypoSpellCheck.flaggedWords(in: text)),
+                                           deadline: deadline) { try await model.generate($0) }
         guard case .output(let raw) = first, !Task.isCancelled else { return first }
         var corrected = text
         if case .fixed(let fixed, _) = await Self.review(raw, source: text) { corrected = fixed }
@@ -237,8 +235,8 @@ final class TypoFixCoordinator {
             let left = deadline - (ContinuousClock.now - started)
             guard left > .seconds(1) else { break }
             let sentence = (corrected as NSString).substring(with: range)
-            let result = await gate.call(TypoFixPrompt.request(for: sentence, flagged: TypoSpellCheck.likelyTypos(in: sentence)),
-                                         deadline: min(left, Self.sentenceDeadline)) { try await model.generate($0) }
+            let result = await assist.gate.call(TypoFixPrompt.request(for: sentence, flagged: TypoSpellCheck.likelyTypos(in: sentence)),
+                                                deadline: min(left, Self.sentenceDeadline)) { try await model.generate($0) }
             if case .cancelled = result { return result }
             guard case .output(let rawSentence) = result, !Task.isCancelled else { break }
             guard case .fixed(let fixedSentence, _) = await Self.review(rawSentence, source: sentence) else { continue }
@@ -267,39 +265,35 @@ final class TypoFixCoordinator {
     /// Selects exactly the edit's original text and inserts its replacement, through the same verified path as dictation
     /// and suggestions. Nothing is written when the field no longer holds what was read.
     private func apply(_ edit: TypoFixEdit, field: DictationInput.SuggestionField, token: Int, undoing: Bool, changes: Int) async {
-        guard let target = input.target else { finish(.fieldChanged, "Focus moved, so nothing changed."); return }
+        guard let target = assist.targetIdentity else { finish(.fieldChanged, "Focus moved, so nothing changed."); return }
         let fixedValue = edit.applied(to: field.draft.value)
-        do {
-            let result = try await input.replace(edit.seed, with: edit.replacement, expected: field)
-            // Insertion lets go of the field when it finishes.
-            ownsTarget = false
-            guard token == generation else { return }
-            guard result.verified else {
-                finish(.insertionUnverified, "Jot couldn't confirm the change. Check the field.")
-                return
-            }
+        let writeOutcome = await assist.write(
+            edit.replacement, replacing: edit.seed, expected: field, token: token, releaseTargetOnCompletion: true
+        )
+        switch writeOutcome {
+        case .stale:
+            return
+        case .verified:
             if undoing {
                 finish(.undone, "Your original text is back.")
                 return
             }
             if phase == nil { fixes += 1 }
             if let fixedValue {
-                undo = Undo(pid: target.pid, field: target.field, edit: edit, fixedValue: fixedValue,
+                undo = Undo(target: target, edit: edit, fixedValue: fixedValue,
                             expires: ContinuousClock.now.advanced(by: Self.undoWindow))
                 // The next double-Fn on this field asks for a suggestion rather than checking the fixed text again.
                 if phase != nil {
-                    step = Step(pid: target.pid, field: target.field, valueHash: fixedValue.hashValue, afterFix: true)
+                    step = Step(target: target, valueHash: fixedValue.hashValue, afterFix: true)
                 }
             }
             finish(.fixed, changes == 1 ? "Fixed 1 typo." : "Fixed \(changes) typos.",
                    action: shortcutName().map { "\($0) within 30 s to undo" } ?? "")
-        } catch DictationInput.InputError.selectionUnavailable {
-            ownsTarget = false
-            guard token == generation else { return }
+        case .unverified:
+            finish(.insertionUnverified, "Jot couldn't confirm the change. Check the field.")
+        case .selectionUnavailable:
             finish(.selectionUnavailable, "This field didn't let Jot select the text, so nothing changed.")
-        } catch {
-            ownsTarget = false
-            guard token == generation else { return }
+        case .targetChanged:
             finish(.fieldChanged, "The field changed before Jot could fix it, so nothing changed.")
         }
     }
@@ -308,8 +302,8 @@ final class TypoFixCoordinator {
     /// Any press uses it up, so a later press fixes typos again.
     private func takeUndo(for field: DictationInput.SuggestionField) -> Undo? {
         defer { undo = nil }
-        guard let undo, ContinuousClock.now < undo.expires, let target = input.target, target.pid == undo.pid,
-              CFEqual(target.field, undo.field), field.draft.value == undo.fixedValue else { return nil }
+        guard let undo, ContinuousClock.now < undo.expires, let target = assist.targetIdentity,
+              target == undo.target, field.draft.value == undo.fixedValue else { return nil }
         return undo
     }
 
@@ -324,24 +318,23 @@ final class TypoFixCoordinator {
     /// Records how the press ended and shows why at the field for a moment, or as a notice when there is no field.
     private func finish(_ result: TypoFixOutcome, _ text: String, action: String = "") {
         record(result)
-        if phase != nil { phase = nil; input.dismissSuggestionKeys() }
-        let place = frame ?? input.targetFrame(timeout: 0.005)
-        if ownsTarget { ownsTarget = false; input.clearTarget() }
-        guard let place else { card.hide(); notice(text); return }
-        frame = place
-        show(text, action: action, loading: false)
-        let token = generation
-        hideTask?.cancel()
-        hideTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(action.isEmpty ? 2.5 : 4))
-            guard let self, !Task.isCancelled, token == self.generation else { return }
-            self.card.hide(); self.frame = nil
+        if phase != nil { phase = nil; assist.dismissSuggestionKeys() }
+        let place = assist.noticeFrame()
+        assist.releaseTarget()
+        guard let place else { assist.hideCard(); notice(text); return }
+        assist.showTimedNotice(
+            .init(text: text, title: "Fix typos", footer: action),
+            at: place,
+            duration: .seconds(action.isEmpty ? 2.5 : 4),
+            token: assist.generation
+        ) { [weak self] in
+            self?.assist.hideCard(clearFrame: true)
         }
     }
 
     private func show(_ text: String, action: String, loading: Bool) {
-        guard let frame else { return }
-        card.show(text: text, title: "Fix typos", loading: loading, footer: action, at: frame)
+        guard let frame = assist.currentFrame else { return }
+        assist.showCard(.init(text: text, title: "Fix typos", loading: loading, footer: action), at: frame)
     }
 
     // MARK: Double-Fn preview
@@ -354,16 +347,12 @@ final class TypoFixCoordinator {
         if phase != nil { endPreview(); suggest(); return }
         // A shortcut press still running gives way, counted as cancelled, as it does for a suggestion.
         stop()
-        do { try input.captureTarget() } catch { suggest(); return }
-        ownsTarget = true
-        guard let place = input.targetFrame(timeout: 0.005) else { reset(); suggest(); return }
-        frame = place
+        do { try assist.captureTarget() } catch { suggest(); return }
+        guard assist.refreshFrame() != nil else { reset(); suggest(); return }
         phase = .checking
         self.suggest = suggest
-        let token = generation
-        task = Task { [weak self] in
+        assist.startRequest { [weak self] token in
             await self?.runCheck(token: token)
-            if let self, token == self.generation { self.task = nil }
         }
     }
 
@@ -387,27 +376,25 @@ final class TypoFixCoordinator {
 
     /// Tab on the preview: writes the fix through the same checked path as a shortcut press.
     func acceptPreview() {
-        guard case .showing(let preview) = phase, input.suggestionState == .accepting else { endPreview(); return }
+        guard case .showing(let preview) = phase, assist.suggestionKeyState == .accepting else { endPreview(); return }
         phase = .applying
-        monitorTask?.cancel(); monitorTask = nil
-        card.hide()
-        let token = generation
-        task = Task { [weak self] in
+        assist.stopMonitoring()
+        assist.hideCard()
+        assist.startRequest { [weak self] token in
             await self?.apply(preview.edit, field: preview.field, token: token, undoing: false, changes: preview.changes)
-            if let self, token == self.generation { self.task = nil }
         }
     }
 
     private func runCheck(token: Int) async {
-        let read = await input.readSuggestionField()
-        guard token == generation else { return }
-        guard let field = read, let target = input.target else { handOff(); return }
+        let read = await assist.readField(token: token)
+        guard assist.isCurrent(token) else { return }
+        guard let field = read, let target = assist.targetIdentity else { handOff(); return }
         let valueHash = field.draft.value.hashValue
-        if let step, step.pid == target.pid, CFEqual(step.field, target.field), step.valueHash == valueHash,
+        if let step, step.target == target, step.valueHash == valueHash,
            !step.afterFix || TypoSpellCheck.likelyTypos(in: field.draft.value).isEmpty {
             handOff(); return
         }
-        step = Step(pid: target.pid, field: target.field, valueHash: valueHash)
+        step = Step(target: target, valueHash: valueHash)
         // A selection goes to the rewrite, which replaces it anyway; a long draft would keep the suggestion waiting.
         guard field.draft.selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let scope = Self.scope(of: field.draft), (scope.text as NSString).length <= Self.previewMaximumCharacters else {
@@ -417,10 +404,10 @@ final class TypoFixCoordinator {
         previewChecks += 1
         previewCounted = true
         countUsage([.typoFixPreviewRequested])
-        input.showSuggestionKeys(.loading)
+        assist.showSuggestionKeys(.loading)
         show("Checking typos…", action: "Esc to cancel · \(suggestionGesture()) for a suggestion", loading: true)
         let result = await correct(text, deadline: min(TypoFixPrompt.deadline(for: text), Self.previewDeadline))
-        guard token == generation else { return }
+        guard assist.isCurrent(token) else { return }
         switch result {
         case .output(let raw):
             let (review, summary) = await Task.detached(priority: .userInitiated) { () -> (TypoFixReview.Result, String) in
@@ -428,7 +415,7 @@ final class TypoFixCoordinator {
                 guard case .fixed(let corrected, _) = review else { return (review, "") }
                 return (review, TypoFixPreview.summary(source: text, corrected: corrected))
             }.value
-            guard token == generation else { return }
+            guard assist.isCurrent(token) else { return }
             switch review {
             case .unchanged:
                 handOff(.noTypos)
@@ -454,38 +441,40 @@ final class TypoFixCoordinator {
     }
 
     private func showPreview(_ preview: Preview, summary: String, token: Int) {
-        guard let frame else { endPreview(); return }
+        guard let frame = assist.currentFrame else { endPreview(); return }
         phase = .showing(preview)
-        input.showSuggestionKeys(.ready)
-        card.show(text: summary.isEmpty ? "Jot found typos in this field." : summary,
-                  title: preview.changes == 1 ? "Fix 1 typo?" : "Fix \(preview.changes) typos?",
-                  footer: "Tab to fix · \(suggestionGesture()) for a suggestion · Esc to dismiss", at: frame)
+        assist.showSuggestionKeys(.ready)
+        assist.showCard(.init(
+            text: summary.isEmpty ? "Jot found typos in this field." : summary,
+            title: preview.changes == 1 ? "Fix 1 typo?" : "Fix \(preview.changes) typos?",
+            footer: "Tab to fix · \(suggestionGesture()) for a suggestion · Esc to dismiss"
+        ), at: frame)
         monitorPreview(preview.field, token: token)
     }
 
     /// While the fixes show: four times a second, the field is read again off the main actor, and the card follows it or
     /// goes away when the field, its text or the card's keys changed, or after 30 seconds.
     private func monitorPreview(_ field: DictationInput.SuggestionField, token: Int) {
-        monitorTask?.cancel()
-        monitorTask = Task { [weak self] in
-            let expires = ContinuousClock.now.advanced(by: .seconds(30))
-            var requested = false
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(250))
-                guard let self, token == self.generation, self.showsPreview else { return }
-                guard ContinuousClock.now < expires else { self.endPreview(); return }
+        previewSawRequestingKey = false
+        assist.monitorField(
+            field,
+            token: token,
+            stillActive: { [weak self] in self?.showsPreview ?? false },
+            beforeObserve: { [weak self] in
+                guard let self else { return .stop }
                 // Tab moves the keys to accepting, and a second request to requesting, before the main actor hears about
                 // it; the request ends the preview itself, and a request dropped on the way ends it here a tick later.
-                let keys = self.input.suggestionState
-                if keys == .requesting && !requested { requested = true; continue }
-                guard keys == .ready || keys == .accepting else { self.endPreview(); return }
-                let place = await self.input.observeSuggestionField(field)
-                guard token == self.generation, self.showsPreview else { return }
-                guard let place else { self.endPreview(); return }
-                self.frame = place
-                self.card.place(at: place)
-            }
-        }
+                let keys = self.assist.suggestionKeyState
+                if keys == .requesting && !self.previewSawRequestingKey {
+                    self.previewSawRequestingKey = true
+                    return .skip
+                }
+                guard keys == .ready || keys == .accepting else { self.endPreview(); return .stop }
+                return .observe
+            },
+            onExpired: { [weak self] in self?.endPreview() },
+            onLost: { [weak self] in self?.endPreview() }
+        )
     }
 
     /// Counts how a check the model was asked for ended, once.
