@@ -4,29 +4,27 @@
 
 Say it once. Jot types it where you are and remembers who said it, all on your Mac.
 
-Status on November 16, 2026: priorities 1 and 5 below have shipped (#218 via #231 and #370, #222 via #370), and the `RecognitionEngine` seam (#367) and encrypted history (#369) landed since. The rest of this page is the October 12 order and has not been re-ranked.
+Updated December 2026 (post-0.3.9). [AGENTS.md](../AGENTS.md) governs delivery and preservation; [SWARM.md](SWARM.md) governs claims and integration. GitHub issues hold the work; this page orders current Mac priorities.
 
-Updated October 12, 2026. The order now puts speaker and recognition accuracy first; the tuning lab (#59 via #217), dropped-words fix (#215 via #216), and JotEngine package target (#220) have shipped. The [architecture review](reviews/2026-10-07-architecture.md) records the source evidence, remaining large files and performance risks. [AGENTS.md](../AGENTS.md) governs delivery and preservation; [SWARM.md](SWARM.md) governs claims and integration. GitHub issues hold the work; this page orders it. Unsupported database preservation (#205 via #211) and the bounded `jot listen` CLI (#192 via #212) have shipped; #193 adds its opt-in agent skill and matching instructions. Pending session-audio writes are bounded (#207 via #213).
-
-The main architecture chain has shipped: direct owners, one continuous capture/recognition timeline, off-main store execution and keyboard classification, shared live settings, named production types, separated suggestion evaluation, and Swift 6 complete strict concurrency. #63 retains physical responsiveness acceptance; #65 retains bounded readability/terminology improvements as code is touched; #128 is closed. These are not another queue/concurrency migration. Physical acceptance is a test-when-you-sit-down list, not a merge gate.
+Shipped baseline:
+- Core architecture & modules: direct owners in `JotService` (#401), `RecordingLifecycle` state machine with loud-closed startup failures and bounded Quit draining, `DictationRecovery` separated from delivery, shared `FieldAssist` lifecycle across suggestions and typo fixes, `JotEngine` (#220) with `RecognitionEngine` seam (#367), `JotLabCore` extracted with `jot-lab` unbundled (#406), Swift 6 complete strict concurrency, and direct `FoundationModels` calls (#391).
+- Storage & privacy: encrypted SQLite history (#369) over one shared serialized `SQLiteConnection` with typed helpers, an explicit migration ladder, and `transcript_dictation_time` partial indexing (#413); encrypted ephemeral session audio, tuning audio, and `user_voice` (#400); scaled incremental dictation recovery and materialized session summaries (#208/#209 via #407); whole-day opt-out guards in anonymous usage analytics; and unsupported-database preservation (#205).
+- Audio, speakers & accuracy: speaker scoring and local accuracy gate (#218, #222 via #231/#370), dropped-words fix (#215), #219 window-length experiment (kept 3 s ambient default while keeping held-dictation recovery writes short and independent), bounded session-audio writes (#207), real-time capture/VAD/encrypted-audio hot-path hardening (#402), and bounded `jot listen` CLI (#192) plus MCP `transcripts_wait`.
+- Dictation, cleanup & assist: 🎤 (F5) key dictation alongside Fn and sentence-level typo fixes (#390), verified AX + Unicode HID insertion including empty-editor VS Code handling (#410, #411), cleanup answer-rejection validation (#393), grounded local reply suggestions (#235 via #408), and simplification cuts removing Vorssaint (#399), the suggestion evaluator (archived at `archive/suggestion-eval`, #401), window screenshots and clipboard paste fallback (#403), SQLite `SuggestionHistory` (replaced by a bounded 200-entry in-memory ring buffer, #405), and `ModelUpdate` checks (#406).
 
 ## Next work, in order
 
 | Priority | Work | Reason and boundary |
 | --- | --- | --- |
-| 1 | #218 speaker scoring in jot lab | The lab cannot score speakers yet, though the live speaker was right for about 73% of words on synthetic speech and the speaker pass for about 92%; this adds scoring only, and no speaker setting changes. |
-| 2 | #219 recognition window-length experiment | 30 s windows kept 89% of words on the reverb and room fixtures, against 84–85% chunked, so this compares 3, 6, 10 and 15 s chunks and leaves the default to Monroe. |
-| 3 | #37 speaker pass during a session | Live speakers stay unnamed until the session ends, so this runs the speaker pass during the session, and its CPU cost must stay under a few percent. |
-| 4 | #221 per-row speaker correction, with opt-in kept audio (30-day limit) | Nothing records which rows were wrong, so real audio cannot score speakers; this adds per-row corrections in Sessions, with tuning audio off by default and deleted within 30 days at most. |
-| 5 | #222 accuracy comparison (blocked by #218; #220 shipped) | The four `local-pr-check` gates stayed green while #215 dropped words, so relevant recognition and speaker work needs a local `jot lab` comparison against main. It does not add an audio gate to unrelated work. |
-| 6 | Then the earlier ready work: #198 MCP listener; #208/#209 storage scaling; #194 wait for speech | These stay ready and rank below the list: #198 gives MCP clients the `jot listen` wait, #208/#209 bound work that grows with session length, and #194 cuts listener polling and command latency. |
-| 7 | #39 field-aware dictation style; #38 meeting notes; #42 vocabulary suggestions | Bounded product features with focused acceptance. Notes and vocabulary preserve source facts and keep recognition, cleanup and generated output distinct. |
+| 1 | Real-audio recognition & speaker quality | Evaluate kept tuning audio with `jot lab` before changing recognition defaults or models; preserve the 3 s live cadence unless real-audio measurements show a clear gain. |
+| 2 | #37 mid-session speaker pass | Live speakers stay unnamed until a session ends; keep CPU overhead low when running passes during long sessions. |
+| 3 | #221 per-row speaker corrections | Allow correcting wrong speaker attributions in Sessions so real audio can score and improve speaker matching. |
+| 4 | Remaining agent-listening follow-ups (#195–#200) | Verify hook wake behavior and opt-in prompt context before expanding CLI/MCP listening surfaces. |
+| 5 | Public release & notarized distribution | Follow [RELEASING.md](RELEASING.md) once the real-app insertion matrix and release gates are green. |
 
-Agent-listening parallel work: #196 opt-in prompt context can proceed independently; #195 first verifies the actual async hook wake behavior before implementation; #197 is a prototype and design choice, not authorization to ship a settings pane. #199 documentation/promotion follows #193 and recorded live acceptance evidence. #200 is the umbrella.
-
-Suggestion work: #79, #90, #139, #140, #150 and #162 are parked for about a month; nothing is deleted. Status while parked: #139 conversation association and #140 relevance ranking have implementations and synthetic coverage; their remaining tasks are realistic multi-session/quality/latency evidence and fixes found by use. #162 optional request-bound screenshots shipped off by default; permission/revocation, multiple displays and request-frequency energy still need user acceptance. #90 drafting is implemented but useful-output and native/browser behavior remain an ongoing quality task. #79 remains open for the Jot-managed Terminal bridge and broader acceptance; it is not an unimplemented suggestions engine.
-
-Deferred: #40 calendar meeting names, then #33 microphone proximity. Public distribution is separate work under [RELEASING.md](RELEASING.md), not an automatic daily output.
+Parked / later work:
+- Field-aware dictation style (#39), meeting notes (#38), vocabulary suggestions (#42), calendar meeting names (#40), and microphone proximity (#33).
+- Broader suggestion scope (#79 Jot-managed Terminal bridge, #90 drafting quality, #139/#140 multi-session tuning) remains parked behind the priorities above. Window screenshots (#162) and the old evaluation harness were removed rather than kept dormant.
 
 When release delivery is requested, ship the completed batch so Monroe's other Mac updates in-app.
 
