@@ -36,6 +36,7 @@ public final class ListeningTimeline: ObservableObject {
     private var cachedChunkMaximumSeconds = CaptureChunkScheduler.defaultMaximumSeconds
     private var cachedChunkSilenceSeconds = CaptureChunkScheduler.defaultSilenceSeconds
     private var cachedLowPower = false
+    private var cachedHolding = false
     private var cachedScheduler = CaptureChunkScheduler()
     private let settings: JotSettings
     private let library: SessionLibrary
@@ -87,22 +88,21 @@ public final class ListeningTimeline: ObservableObject {
             return wasDirty
         }
         let lowPower = lowPowerMode()
+        let holding = isDictating()
         if dirty {
             cachedSilenceLevel = Float(settings.double(JotSettings.silenceLevel))
             cachedChunkMaximumSeconds = settings.double(JotSettings.chunkMaximumSeconds)
             cachedChunkSilenceSeconds = settings.double(JotSettings.chunkSilenceSeconds)
+        }
+        if dirty || lowPower != cachedLowPower || holding != cachedHolding {
             cachedLowPower = lowPower
+            cachedHolding = holding
+            // A longer ambient window must not defer recovery writes during a hold.
+            // Respect shorter user settings; release still flushes the tail immediately.
+            let maximum = holding ? min(cachedChunkMaximumSeconds, CaptureChunkScheduler.defaultMaximumSeconds)
+                : LowPowerListening.chunkMaximumSeconds(cachedChunkMaximumSeconds, lowPower: lowPower)
             cachedScheduler = CaptureChunkScheduler(
-                sampleRate: AudioClock.sampleRate,
-                maximumSeconds: LowPowerListening.chunkMaximumSeconds(cachedChunkMaximumSeconds, lowPower: lowPower),
-                minimumSeconds: CaptureChunkScheduler.defaultMinimumSeconds,
-                silenceSeconds: cachedChunkSilenceSeconds
-            )
-        } else if lowPower != cachedLowPower {
-            cachedLowPower = lowPower
-            cachedScheduler = CaptureChunkScheduler(
-                sampleRate: AudioClock.sampleRate,
-                maximumSeconds: LowPowerListening.chunkMaximumSeconds(cachedChunkMaximumSeconds, lowPower: lowPower),
+                sampleRate: AudioClock.sampleRate, maximumSeconds: maximum,
                 minimumSeconds: CaptureChunkScheduler.defaultMinimumSeconds,
                 silenceSeconds: cachedChunkSilenceSeconds
             )

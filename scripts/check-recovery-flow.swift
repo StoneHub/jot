@@ -108,6 +108,7 @@ struct RecoveryFlowChecks {
         checkCPUReadout()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("jot-recovery-checks-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
+        if CommandLine.arguments.contains("--held-windows") { try await checkHeldWindows(directory: directory); return }
         if CommandLine.arguments.contains("--resource-readout") {
             try await checkResourceReadoutTransitions(directory: directory)
             try await checkCPUReadoutWhileListening(directory: directory)
@@ -202,6 +203,7 @@ struct RecoveryFlowChecks {
         try await checkFillerOnlyBlocksAreNotSaved(directory: directory)
         try await checkSingleWordDictation(directory: directory)
         try await checkLiveFollowsEdits(directory: directory)
+        try await checkHeldWindows(directory: directory)
         try await checkInterruptedHold(directory: directory)
         try await checkOptionalIntelligence(directory: directory)
         for failed in [false, true] {

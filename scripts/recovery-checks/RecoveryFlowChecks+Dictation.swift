@@ -4,6 +4,40 @@ import JotEngine
 @testable import JotService
 
 extension RecoveryFlowChecks {
+    /// Long ambient windows must not defer a hold until its ambient boundary (#219).
+    @MainActor static func checkHeldWindows(directory: URL) async throws {
+        for seconds in [3, 6, 10, 15] {
+            let probe = Probe()
+            probe.deliveryFails = false
+            let name = "jot-window-check-" + UUID().uuidString
+            let defaults = UserDefaults(suiteName: name)!
+            defer { defaults.removePersistentDomain(forName: name) }
+            let settings = JotSettings(defaults: defaults)
+            settings.set(JotSettings.chunkMaximumSeconds, Double(seconds))
+            let service = SpeechService(dependencies: .init(
+                infer: { _, job, _ in probe.infer(job) },
+                deliver: { _, text in try probe.deliver(text) }, now: { probe.now }), settings: settings)
+            defer { service.shutdown() }
+            service.highlightTargetField = false; service.muteSpeakersDuringDictation = false
+            service.keepAudioForSpeakerPass = false; service.cleanUpTranscriptions = false; service.cleanUpDictation = false
+            let store = try TranscriptStore(directory: directory.appendingPathComponent(name), key: .scratch)
+            service.beginRecoveryVerification(store: store, startedAt: probe.now)
+            service.dictation.begin()
+            probe.now += 3
+            service.ingestRecoveryVerification(samples: Array(repeating: 1, count: 48_000), at: probe.now)
+            await service.waitForRecoveryVerification()
+            let beforeRelease = probe.chunks
+            probe.now += 0.4
+            service.ingestRecoveryVerification(samples: Array(repeating: 2, count: 6_400), at: probe.now)
+            service.dictation.end()
+            await service.waitForRecoveryVerification()
+            print("Ambient \(seconds)s: held chunks before release \(beforeRelease), after release \(probe.chunks)")
+            guard beforeRelease == [3], probe.chunks == [3, 0.4], probe.delivered.count == 1 else {
+                throw JotError.message("A \(seconds)s ambient window delayed or lost a held block: \(probe.chunks)")
+            }
+        }
+    }
+
     /// A one-word hold bypasses prose generation even when cleanup is enabled. Recognition stays saved as heard.
     @MainActor static func checkSingleWordDictation(directory: URL) async throws {
         let store = try TranscriptStore(directory: directory.appendingPathComponent("single-word"), key: .scratch)
