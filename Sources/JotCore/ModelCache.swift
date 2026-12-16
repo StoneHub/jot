@@ -28,8 +28,8 @@ public enum ModelCache {
         expected(for: engine).reduce(0) { $0 + $1.bytes }
     }
 
-    public static var expected: [ModelDownload] { expected(for: .parakeet) }
-    public static var expectedBytes: Int64 { expectedBytes(for: .parakeet) }
+    public static var expected: [ModelDownload] { expected(for: RecognitionEngineChoice.defaultChoice) }
+    public static var expectedBytes: Int64 { expectedBytes(for: RecognitionEngineChoice.defaultChoice) }
 
     /// Total size of every cached file. Zero when nothing has been downloaded.
     public static func bytesOnDisk(at root: URL? = nil) -> Int64 {

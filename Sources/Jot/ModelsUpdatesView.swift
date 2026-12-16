@@ -158,11 +158,11 @@ struct ModelsUpdatesView: View {
 
     private var enginePicker: some View {
         Picker("Speech engine", selection: $service.recognitionEngine) {
-            Text(RecognitionEngineChoice.parakeet.title)
-                .tag(RecognitionEngineChoice.parakeet)
             Text(RecognitionEngineChoice.apple.title)
                 .tag(RecognitionEngineChoice.apple)
                 .disabled(!service.appleSpeechAvailable)
+            Text(RecognitionEngineChoice.parakeet.title)
+                .tag(RecognitionEngineChoice.parakeet)
         }
         .labelsHidden()
         .pickerStyle(.segmented)
