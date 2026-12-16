@@ -228,14 +228,30 @@ struct SpeechActivityWindow: Sendable {
 public actor SpeechPipeline {
     /// Speaker probabilities are kept 4.5 s behind `job.offset` so every frame inside
     /// `RecognitionCommitWindow`'s 4 s retained overlap (2 s left context + 2 s uncommitted tail) stays available.
+    /// While a streaming engine holds earlier unfinalized speech, retention extends back to `unfinalizedStart`
+    /// (capped at 600 s so memory stays bounded).
     static let probabilityRetentionSeconds: Double = 4.5
+    static let maximumStreamingProbabilityRetentionSeconds: Double = 600
 
-    static func probabilityRetentionStartFrame(jobOffset: Double, baseOffset: Double) -> Int {
-        Int(floor((jobOffset - baseOffset - probabilityRetentionSeconds) / 0.08))
+    static func probabilityRetentionStartFrame(jobOffset: Double, baseOffset: Double, unfinalizedStart: Double? = nil) -> Int {
+        let standardStart = jobOffset - probabilityRetentionSeconds
+        let retainFrom: Double
+        if let unfinalizedStart {
+            retainFrom = min(standardStart, max(jobOffset - maximumStreamingProbabilityRetentionSeconds, unfinalizedStart - 0.5))
+        } else {
+            retainFrom = standardStart
+        }
+        return Int(floor((retainFrom - baseOffset) / 0.08))
     }
 
     /// Turns gated audio into timed words; see `RecognitionEngine`.
-    private let engine: any RecognitionEngine
+    /// When `fixedEngine` is nil (production), `prepare()` instantiates the engine configured in `settings`.
+    private let fixedEngine: (any RecognitionEngine)?
+    private var managedEngine: (any RecognitionEngine)?
+    private var loadedEngineChoice: RecognitionEngineChoice?
+    private var activeEngine: (any RecognitionEngine)? { fixedEngine ?? managedEngine }
+    /// Earliest session-clock time that may still have unfinalized words inside an open `StreamingRecognitionEngine`.
+    private var streamUnfinalizedStart: Double?
     private var vad: VadManager?
     private var diarizer: SortformerDiarizer?
     private let customDetectSpeech: (@Sendable ([Float]) async throws -> [Float])?
@@ -258,9 +274,9 @@ public actor SpeechPipeline {
     /// The owner's settings; the speech gate is read from them at each job.
     private let settings: JotSettings
 
-    public init(settings: JotSettings, engine: any RecognitionEngine = ParakeetEngine()) {
+    public init(settings: JotSettings, engine: (any RecognitionEngine)? = nil) {
         self.settings = settings
-        self.engine = engine
+        self.fixedEngine = engine
         self.customDetectSpeech = nil
         self.customDiarize = nil
         self.customResetDiarizer = nil
@@ -274,7 +290,7 @@ public actor SpeechPipeline {
         resetDiarizer: @escaping @Sendable () -> Void = {}
     ) {
         self.settings = settings
-        self.engine = engine
+        self.fixedEngine = engine
         self.customDetectSpeech = detectSpeech
         self.customDiarize = diarize
         self.customResetDiarizer = resetDiarizer
@@ -283,7 +299,18 @@ public actor SpeechPipeline {
     internal var retainedProbabilityFrames: [Int: [Float]] { probabilities }
 
     public func prepare() async throws {
-        try await engine.load()
+        if let fixedEngine {
+            try await fixedEngine.load()
+        } else {
+            let desired = SpeechEngineCatalog.resolvedChoice(for: settings)
+            if managedEngine == nil || loadedEngineChoice != desired {
+                if let previous = managedEngine { await previous.unload() }
+                let created = try SpeechEngineCatalog.makeEngine(for: desired)
+                managedEngine = created
+                loadedEngineChoice = desired
+            }
+            try await managedEngine?.load()
+        }
         try Task.checkCancellation()
         if vad == nil { vad = try await VadManager() }
         try Task.checkCancellation()
@@ -303,11 +330,17 @@ public actor SpeechPipeline {
 
     public func unload() async {
         await speakerPass.unload()
-        await engine.unload()
+        if let fixedEngine { await fixedEngine.unload() }
+        if let managedEngine {
+            await managedEngine.unload()
+            self.managedEngine = nil
+            loadedEngineChoice = nil
+        }
         vad = nil; diarizer = nil; lastSpeaker = nil; speakerFeed.reset()
         probabilities.removeAll(keepingCapacity: false)
         recognitionWindow.reset()
         speechActivity.reset()
+        streamUnfinalizedStart = nil
         sessionID = ""; expectedOffset = 0; baseOffset = 0
     }
 
@@ -320,7 +353,8 @@ public actor SpeechPipeline {
     }
 
     public func infer(_ job: AudioJob, tuning: TranscriptionTuning = .init()) async throws -> SpeechOutput {
-        guard (vad != nil || customDetectSpeech != nil),
+        guard let engine = activeEngine,
+              (vad != nil || customDetectSpeech != nil),
               (diarizer != nil || customDiarize != nil) else {
             throw JotError.message("Prepare models before listening.")
         }
@@ -328,11 +362,18 @@ public actor SpeechPipeline {
         let begin = Date()
         var recognitionPlanResolved = false
         if sessionID != job.sessionID || abs(job.offset - expectedOffset) > 0.02 {
+            if let streaming = engine as? any StreamingRecognitionEngine {
+                await streaming.resetStream()
+            }
             diarizer?.reset(); customResetDiarizer?()
             speakerFeed.reset(); probabilities.removeAll(); recognitionWindow.reset(); speechActivity.reset()
+            streamUnfinalizedStart = nil
             sessionID = job.sessionID; baseOffset = job.offset; lastSpeaker = nil
         }
         expectedOffset = job.offset + Double(job.samples.count) / 16000
+        if let streaming = engine as? any StreamingRecognitionEngine {
+            return try await inferStreaming(job, engine: streaming, tuning: tuning, begin: begin)
+        }
         let recognitionPlan = recognitionWindow.plan(sessionID: job.sessionID, offset: job.offset,
             newSamples: job.samples, isFinal: job.isFinal)
         let recognitionSamples = recognitionPlan.samples
@@ -442,6 +483,130 @@ public actor SpeechPipeline {
         if segments.isEmpty {
             segments = [Transcript(sessionID: job.sessionID, startedAt: job.startedAt, startSeconds: job.offset,
                 endSeconds: job.offset + Double(job.samples.count) / 16000, text: text, speakerID: nil, mode: "ambient")]
+        }
+        return SpeechOutput(transcripts: segments, text: text, processingSeconds: Date().timeIntervalSince(begin), wordsByTranscript: wordsByTranscript, speechProbability: speechProbability)
+    }
+
+    /// Continuous streaming inference path for engines (such as `AppleSpeechEngine`) that preserve acoustic and
+    /// language context across consecutive `AudioJob`s without re-decoding overlapping 7 s windows.
+    private func inferStreaming(
+        _ job: AudioJob,
+        engine: any StreamingRecognitionEngine,
+        tuning: TranscriptionTuning,
+        begin: Date
+    ) async throws -> SpeechOutput {
+        let jobEnd = job.offset + AudioClock.seconds(samples: job.samples.count)
+        let newAudioAudible = !job.samples.isEmpty && (
+            job.keepsFillers
+            || AudioLevel.loudestWindowRMS(job.samples) >= Float(settings.double(JotSettings.silenceLevel))
+        )
+        if newAudioAudible {
+            do {
+                let chunkProbabilities: [Float]
+                if let customDetectSpeech {
+                    chunkProbabilities = try await customDetectSpeech(job.samples)
+                } else if let vad {
+                    chunkProbabilities = try await vad.process(job.samples).map(\.probability)
+                } else {
+                    chunkProbabilities = []
+                }
+                speechActivity.record(
+                    offset: job.offset,
+                    sampleCount: job.samples.count,
+                    probabilities: chunkProbabilities
+                )
+            } catch {
+                speakerFeed.holdQuiet(job.samples)
+                await engine.resetStream()
+                streamUnfinalizedStart = nil
+                speechActivity.reset()
+                throw error
+            }
+        }
+        let gate = Float(settings.double(JotSettings.speechGate))
+        let speechProbability = speechActivity.maxProbability(from: job.offset, to: jobEnd)
+        let heardSpeech = (speechProbability ?? 0) >= gate
+        if heardSpeech {
+            let audio = speakerFeed.releaseForSpeech(job.samples)
+            if !audio.isEmpty {
+                if let customDiarize {
+                    for entry in try customDiarize(audio) {
+                        probabilities[speakerFeed.sessionFrame(forModelFrame: entry.frame)] = entry.probabilities
+                    }
+                } else if let diarizer {
+                    diarizer.addAudio(audio)
+                    while let update = try diarizer.process() {
+                        try Task.checkCancellation()
+                        let chunk = update.chunkResult
+                        for frame in 0..<chunk.finalizedFrameCount {
+                            probabilities[speakerFeed.sessionFrame(forModelFrame: chunk.startFrame + frame)] = (0..<4).map { chunk.probability(speaker: $0, frame: frame, numSpeakers: 4) }
+                        }
+                        for frame in 0..<chunk.tentativeFrameCount {
+                            probabilities[speakerFeed.sessionFrame(forModelFrame: chunk.tentativeStartFrame + frame)] = (0..<4).map { chunk.tentativeProbability(speaker: $0, frame: frame, numSpeakers: 4) }
+                        }
+                    }
+                }
+            }
+        } else {
+            speakerFeed.holdQuiet(job.samples)
+        }
+        let keepFrom = Self.probabilityRetentionStartFrame(
+            jobOffset: job.offset,
+            baseOffset: baseOffset,
+            unfinalizedStart: streamUnfinalizedStart
+        )
+        probabilities = probabilities.filter { $0.key >= keepFrom }
+        let hadActiveStream = await engine.hasActiveStream
+        guard heardSpeech || hadActiveStream else {
+            speechActivity.prune(before: jobEnd)
+            if job.isFinal { speechActivity.reset() }
+            return SpeechOutput(transcripts: [], text: "", processingSeconds: Date().timeIntervalSince(begin), speechProbability: speechProbability)
+        }
+        let shouldFinalize = job.isFinal || !heardSpeech
+        if streamUnfinalizedStart == nil, !job.samples.isEmpty {
+            streamUnfinalizedStart = job.offset
+        }
+        try Task.checkCancellation()
+        let words: [WordTiming]
+        do {
+            words = try await engine.stream(samples: job.samples, sessionOffset: job.offset, isFinal: shouldFinalize)
+        } catch {
+            await engine.resetStream()
+            streamUnfinalizedStart = nil
+            speechActivity.reset()
+            throw error
+        }
+        try Task.checkCancellation()
+        if shouldFinalize {
+            streamUnfinalizedStart = nil
+            speechActivity.reset()
+        } else {
+            if let latestEnd = words.map(\.endTime).max() {
+                streamUnfinalizedStart = max(streamUnfinalizedStart ?? latestEnd, latestEnd)
+            }
+            speechActivity.prune(before: jobEnd)
+        }
+        let text = words.map(\.word).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            return SpeechOutput(transcripts: [], text: "", processingSeconds: Date().timeIntervalSince(begin), speechProbability: speechProbability)
+        }
+        var segments: [Transcript] = []
+        var wordsByTranscript: [String: [AttributedWord]] = [:]
+        if !words.isEmpty {
+            let attributed = words.map { word -> AttributedWord in
+                let start = word.startTime - job.offset
+                let end = word.endTime - job.offset
+                let frame = Int(((word.startTime + word.endTime) / 2 - baseOffset) / 0.08)
+                return AttributedWord(text: word.word, start: start, end: end, probabilities: probabilities[frame] ?? [])
+            }
+            let turns = TranscriptGrouping.turns(attributed, tuning: tuning, continuing: lastSpeaker)
+            if let final = turns.last?.speaker, final != "overlap" { lastSpeaker = final }
+            segments = turns.map { turn in
+                Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
+                    startSeconds: job.offset + turn.start, endSeconds: job.offset + turn.end,
+                    text: turn.text, speakerID: turn.speaker, mode: "ambient")
+            }
+            wordsByTranscript = Dictionary(uniqueKeysWithValues: zip(segments, turns).map { ($0.id, Array(attributed[$1.wordRange])) })
         }
         return SpeechOutput(transcripts: segments, text: text, processingSeconds: Date().timeIntervalSince(begin), wordsByTranscript: wordsByTranscript, speechProbability: speechProbability)
     }

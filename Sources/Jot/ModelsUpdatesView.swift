@@ -135,11 +135,39 @@ struct ModelsUpdatesView: View {
 
     private var localModels: some View {
         JotCard {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: 16) { modelIdentity; Spacer(minLength: 8); fluidAudioLink.fixedSize() }
-                VStack(alignment: .leading, spacing: 12) { modelIdentity; fluidAudioLink }
+            VStack(alignment: .leading, spacing: 14) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 16) { modelIdentity; Spacer(minLength: 8); fluidAudioLink.fixedSize() }
+                    VStack(alignment: .leading, spacing: 12) { modelIdentity; fluidAudioLink }
+                }
+                Divider()
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 16) {
+                        Text("Speech engine").font(.callout)
+                        Spacer(minLength: 8)
+                        enginePicker.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Speech engine").font(.callout)
+                        enginePicker
+                    }
+                }
             }
         }
+    }
+
+    private var enginePicker: some View {
+        Picker("Speech engine", selection: $service.recognitionEngine) {
+            Text(RecognitionEngineChoice.parakeet.title)
+                .tag(RecognitionEngineChoice.parakeet)
+            Text(RecognitionEngineChoice.apple.title)
+                .tag(RecognitionEngineChoice.apple)
+                .disabled(!service.appleSpeechAvailable)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .disabled(service.ambientEnabled || service.dictation.isActive || service.dictation.isPending || service.isTransitioning)
+        .accessibilityIdentifier("speech-engine-picker")
     }
 
     private var modelIdentity: some View {

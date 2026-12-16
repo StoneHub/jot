@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import JotCore
+import JotEngine
 
 /// Settings the screens and `jot settings` read and write. Each property reads `settings`; each setter saves and then calls
 /// `settingChanged`, which applies that setting's side effect and redraws.
@@ -37,6 +38,12 @@ extension SpeechService {
         case JotSettings.paragraphPause:
             // Live groups by the paragraph pause alone, so a change to any other tuning value leaves it as it is.
             library.refreshHistory(); library.reloadLive()
+        case JotSettings.recognitionEngine:
+            if modelsLoaded, !ambientEnabled, !dictation.isActive, !dictation.isPending, !isTransitioning {
+                unloadModels()
+            } else if modelsLoaded {
+                notice = "Unload and reload models to apply the new speech engine."
+            }
         default: break
         }
     }
@@ -139,6 +146,17 @@ extension SpeechService {
         get { settings.bool(JotDefaultsKey.cleanUpDictation) }
         set { save(JotDefaultsKey.cleanUpDictation, newValue) }
     }
+    public var appleSpeechAvailable: Bool { SpeechEngineCatalog.isAppleSpeechAvailable }
+
+    /// The resolved local STT backend (`parakeet` by default; `apple` opt-in on macOS 26+).
+    public var recognitionEngine: RecognitionEngineChoice {
+        get { SpeechEngineCatalog.resolvedChoice(for: settings) }
+        set { saveText(JotSettings.recognitionEngine, newValue.rawValue) }
+    }
+
+    public var expectedModels: [ModelDownload] { ModelCache.expected(for: recognitionEngine) }
+    public var expectedModelBytes: Int64 { ModelCache.expectedBytes(for: recognitionEngine) }
+
     /// The four grouping and speaker values as one, for the sliders and the code that groups rows.
     public var tuning: TranscriptionTuning {
         get { settings.tuning }

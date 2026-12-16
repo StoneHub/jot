@@ -32,4 +32,24 @@ final class ModelCacheTests: XCTestCase {
         XCTAssertTrue(ModelCache.formatted(483_257_242).hasSuffix("MB"), ModelCache.formatted(483_257_242))
         XCTAssertTrue(ModelCache.formatted(2_000_000_000).hasSuffix("GB"), ModelCache.formatted(2_000_000_000))
     }
+
+    func testExpectedModelsExcludeParakeetWhenUsingAppleSpeech() {
+        let appleModels = ModelCache.expected(for: .apple)
+        let parakeetModels = ModelCache.expected(for: .parakeet)
+        XCTAssertEqual(appleModels.first?.name, "Apple Speech")
+        XCTAssertEqual(appleModels.first?.bytes, 0)
+        XCTAssertFalse(appleModels.contains { $0.name == "Parakeet v3" })
+        XCTAssertTrue(parakeetModels.contains { $0.name == "Parakeet v3" })
+        XCTAssertEqual(
+            ModelCache.expectedBytes(for: .parakeet) - ModelCache.expectedBytes(for: .apple),
+            ModelCache.parakeet.bytes
+        )
+    }
+
+    func testRecognitionEngineChoiceResolution() {
+        XCTAssertEqual(RecognitionEngineChoice(saved: "parakeet").resolved(appleSpeechAvailable: true), .parakeet)
+        XCTAssertEqual(RecognitionEngineChoice(saved: "apple").resolved(appleSpeechAvailable: true), .apple)
+        XCTAssertEqual(RecognitionEngineChoice(saved: "apple").resolved(appleSpeechAvailable: false), .parakeet)
+        XCTAssertEqual(RecognitionEngineChoice(saved: "unknown").resolved(appleSpeechAvailable: true), .parakeet)
+    }
 }

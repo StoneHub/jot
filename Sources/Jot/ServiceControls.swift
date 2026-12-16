@@ -272,7 +272,7 @@ private struct DictationModelsRow: View {
             Button("Download") { service.prepareModelsOnly() }.modifier(PrimaryGlassButton())
                 .disabled(downloading || service.ambientEnabled)
         }
-        .help("Jot downloads about \(ModelCache.formatted(ModelCache.expectedBytes)) of speech models once, then dictates on this Mac. The microphone stays off.")
+        .help("Jot downloads about \(ModelCache.formatted(service.expectedModelBytes)) of speech models once, then dictates on this Mac. The microphone stays off.")
         .accessibilityIdentifier("dictation-download-models")
     }
 }
@@ -289,14 +289,15 @@ private struct ModelDownloadPrompt: View {
             }
             Text("Jot downloads \(ModelCache.formatted(bytes)) once, then transcribes and separates speakers on this Mac without sending audio anywhere.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            ForEach(ModelCache.expected) { model in
+            ForEach(service.expectedModels) { model in
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(model.name).font(.callout)
                         Text(model.purpose).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Text(ModelCache.formatted(model.bytes)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text(model.bytes == 0 ? "Built in" : ModelCache.formatted(model.bytes))
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
             HStack {

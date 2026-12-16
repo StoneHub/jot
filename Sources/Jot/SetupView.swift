@@ -170,7 +170,7 @@ struct SetupView: View {
             point("menubar.rectangle", "Lives in the menu bar", "Jot runs from the waveform icon in the menu bar. Closing this window keeps Jot running, and it keeps listening if you chose Resume. Pause or Quit from that icon.")
             point("keyboard", "Hold to dictate", "Hold \(service.shortcut.displayName) in a text field, speak and release. Jot types your words where the cursor is and never presses Return.")
             point("internaldrive", "Kept on this Mac", "Transcripts stay in ~/Library/Application Support/Jot. Session audio is deleted after the speaker pass, unless you turn on keeping it for tuning, which keeps it on this Mac for up to 30 days.")
-            point("arrow.down.circle", "One download", "Jot downloads about \(ModelCache.formatted(ModelCache.expectedBytes)) of speech models once, then works offline.")
+            point("arrow.down.circle", "One download", "Jot downloads about \(ModelCache.formatted(service.expectedModelBytes)) of speech models once, then works offline.")
             point("sparkles", "Optional Apple Intelligence", "Suggestions and cleanup use Apple's on-device model when macOS offers it. Everything else works without it.")
         }
     }
@@ -194,19 +194,20 @@ struct SetupView: View {
             SetupRow(state: .done, title: "This Mac", detail: "macOS \(systemVersion) on Apple silicon, which Jot supports.") { EmptyView() }
             SetupRow(state: modelRowState, title: "Speech models", detail: modelDetail) { modelAction }
             if service.modelState == .preparing {
-                ProgressView(value: Double(min(downloadedBytes, ModelCache.expectedBytes)), total: Double(ModelCache.expectedBytes)) {
+                ProgressView(value: Double(min(downloadedBytes, service.expectedModelBytes)), total: Double(max(1, service.expectedModelBytes))) {
                     Text(downloadProgress).font(.caption).foregroundStyle(.secondary)
                 }
             }
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(ModelCache.expected) { model in
+                ForEach(service.expectedModels) { model in
                     HStack(alignment: .firstTextBaseline) {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(model.name).font(.callout)
                             Text(model.purpose).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text(ModelCache.formatted(model.bytes)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text(model.bytes == 0 ? "Built in" : ModelCache.formatted(model.bytes))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -223,8 +224,8 @@ struct SetupView: View {
     }
 
     private var downloadProgress: String {
-        downloadedBytes < ModelCache.expectedBytes
-            ? "Downloaded \(ModelCache.formatted(downloadedBytes)) of about \(ModelCache.formatted(ModelCache.expectedBytes))"
+        downloadedBytes < service.expectedModelBytes
+            ? "Downloaded \(ModelCache.formatted(downloadedBytes)) of about \(ModelCache.formatted(service.expectedModelBytes))"
             : "Downloaded. Loading the models…"
     }
 
@@ -251,7 +252,7 @@ struct SetupView: View {
         case .notLoaded, .unloaded:
             return service.cachedModelBytes > 0
                 ? "\(ModelCache.formatted(service.cachedModelBytes)) on this Mac. Loading downloads anything missing. The microphone stays off."
-                : "About \(ModelCache.formatted(ModelCache.expectedBytes)) to download. The microphone stays off."
+                : "About \(ModelCache.formatted(service.expectedModelBytes)) to download. The microphone stays off."
         }
     }
 
