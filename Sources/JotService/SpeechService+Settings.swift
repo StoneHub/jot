@@ -148,7 +148,7 @@ extension SpeechService {
     }
     public var appleSpeechAvailable: Bool { SpeechEngineCatalog.isAppleSpeechAvailable }
 
-    /// The resolved local STT backend (`parakeet` by default; `apple` opt-in on macOS 26+).
+    /// The resolved local STT backend (`apple` by default on macOS 26+; `parakeet` optional or on macOS 14–25).
     public var recognitionEngine: RecognitionEngineChoice {
         get { SpeechEngineCatalog.resolvedChoice(for: settings) }
         set { saveText(JotSettings.recognitionEngine, newValue.rawValue) }

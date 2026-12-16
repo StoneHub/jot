@@ -90,7 +90,7 @@ public final class JotSettings: @unchecked Sendable {
         .init(key: chunkSilenceSeconds, kind: .double(CaptureChunkScheduler.defaultSilenceSeconds, range: 0.3...2), summary: "Seconds of quiet that close a chunk early"),
         .init(key: silenceLevel, kind: .double(0.002, range: 0.0005...0.02), summary: "Microphone level below which audio counts as quiet and skips the voice detector"),
         .init(key: speechGate, kind: .double(0.2, range: 0.05...0.9), summary: "Voice-activity probability that lets a chunk reach the speaker model"),
-        .init(key: recognitionEngine, kind: .text(RecognitionEngineChoice.parakeet.rawValue, maximumLength: 16), summary: "Speech-to-text engine: parakeet (default) or apple (macOS 26+ on-device SpeechTranscriber)"),
+        .init(key: recognitionEngine, kind: .text(RecognitionEngineChoice.defaultChoice.rawValue, maximumLength: 16), summary: "Speech-to-text engine: apple (default on macOS 26+, built-in SpeechTranscriber) or parakeet (optional Parakeet v3 download)"),
         .init(key: phrasePause, kind: .double(phraseDefaults.pauseSeconds, range: 0.3...5), summary: "Seconds of pause that end a phrase sent to cleanup"),
         .init(key: phraseMaximumSeconds, kind: .double(phraseDefaults.maximumSeconds, range: 4...30), summary: "Longest phrase sent to cleanup, in seconds"),
         .init(key: phraseMinimumWords, kind: .int(phraseDefaults.minimumSentenceWords, range: 3...30, choices: nil), summary: "Words a finished sentence needs before it goes to cleanup on its own"),

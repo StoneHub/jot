@@ -50,6 +50,6 @@ final class ModelCacheTests: XCTestCase {
         XCTAssertEqual(RecognitionEngineChoice(saved: "parakeet").resolved(appleSpeechAvailable: true), .parakeet)
         XCTAssertEqual(RecognitionEngineChoice(saved: "apple").resolved(appleSpeechAvailable: true), .apple)
         XCTAssertEqual(RecognitionEngineChoice(saved: "apple").resolved(appleSpeechAvailable: false), .parakeet)
-        XCTAssertEqual(RecognitionEngineChoice(saved: "unknown").resolved(appleSpeechAvailable: true), .parakeet)
+        XCTAssertEqual(RecognitionEngineChoice(saved: "unknown"), RecognitionEngineChoice.defaultChoice)
     }
 }
