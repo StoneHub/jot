@@ -144,7 +144,7 @@ struct LiveView: View {
     @ViewBuilder private var idleHint: some View {
         if !service.modelsDownloaded {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Jot needs its speech models before it can listen or dictate. They download once, about \(ModelCache.formatted(ModelCache.expectedBytes)), then everything runs on this Mac.")
+                Text("Jot needs its speech models before it can listen or dictate. They download once, about \(ModelCache.formatted(service.expectedModelBytes)), then everything runs on this Mac.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Button(service.modelState == .preparing ? "Downloading…" : "Download models") { service.prepareModelsOnly() }
                     .modifier(PrimaryGlassButton()).disabled(service.modelState == .preparing || service.ambientEnabled)

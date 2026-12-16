@@ -1,0 +1,169 @@
+import AVFoundation
+import FluidAudio
+import JotCore
+import XCTest
+@testable import JotEngine
+
+final class AppleSpeechEngineTests: XCTestCase {
+    func testWordTimingsTrimLeadingSpacesAndPreservePerWordRanges() {
+        let runs: [SpeechTimingRuns.Run] = [
+            .init(text: "I", start: 0.0, end: 0.30),
+            .init(text: " don't", start: 0.30, end: 0.54),
+            .init(text: " 25%", start: 0.66, end: 1.44),
+            .init(text: "   ", start: 1.44, end: 1.50),
+            .init(text: " Wait,", start: 1.50, end: 1.90)
+        ]
+        let timings = SpeechTimingRuns.wordTimings(from: runs)
+        XCTAssertEqual(timings.map(\.word), ["I", "don't", "25%", "Wait,"])
+        XCTAssertEqual(timings[0].startTime, 0.0, accuracy: 1e-6)
+        XCTAssertEqual(timings[0].endTime, 0.30, accuracy: 1e-6)
+        XCTAssertEqual(timings[1].startTime, 0.30, accuracy: 1e-6)
+        XCTAssertEqual(timings[1].endTime, 0.54, accuracy: 1e-6)
+        XCTAssertEqual(timings[3].startTime, 1.50, accuracy: 1e-6)
+        XCTAssertEqual(timings[3].endTime, 1.90, accuracy: 1e-6)
+    }
+
+    func testMultiWordFormattedRunSplitsProportionallyAcrossTimeRange() {
+        let runs: [SpeechTimingRuns.Run] = [
+            .init(text: " New York", start: 1.0, end: 2.4)
+        ]
+        let timings = SpeechTimingRuns.wordTimings(from: runs)
+        XCTAssertEqual(timings.map(\.word), ["New", "York"])
+        XCTAssertEqual(timings[0].startTime, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(timings[0].endTime, 1.6, accuracy: 1e-6)
+        XCTAssertEqual(timings[1].startTime, 1.6, accuracy: 1e-6)
+        XCTAssertEqual(timings[1].endTime, 2.4, accuracy: 1e-6)
+    }
+
+    func testInvalidAndInvertedRunTimesAreSanitized() {
+        let runs: [SpeechTimingRuns.Run] = [
+            .init(text: "bad", start: .nan, end: 1.0),
+            .init(text: "inf", start: 0.0, end: .infinity),
+            .init(text: "clamped", start: -0.2, end: 0.4),
+            .init(text: "inverted", start: 2.0, end: 1.5)
+        ]
+        let timings = SpeechTimingRuns.wordTimings(from: runs)
+        XCTAssertEqual(timings.map(\.word), ["clamped", "inverted"])
+        XCTAssertEqual(timings[0].startTime, 0.0, accuracy: 1e-6)
+        XCTAssertEqual(timings[0].endTime, 0.4, accuracy: 1e-6)
+        XCTAssertEqual(timings[1].startTime, 2.0, accuracy: 1e-6)
+        XCTAssertEqual(timings[1].endTime, 2.0, accuracy: 1e-6)
+    }
+
+    func testInt16BufferConversionClampsSamplesToPCM16Range() throws {
+        guard #available(macOS 26, *) else { return }
+        let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(AudioClock.sampleRate), channels: 1, interleaved: false)!
+        let samples: [Float] = [-1.5, -1.0, 0.0, 0.5, 1.0, 1.5]
+        let buffer = try AppleSpeechEngine.makeBuffer(samples: samples, format: format)
+        XCTAssertEqual(Int(buffer.frameLength), samples.count)
+        let data = try XCTUnwrap(buffer.int16ChannelData?[0])
+        XCTAssertEqual(data[0], -32767)
+        XCTAssertEqual(data[1], -32767)
+        XCTAssertEqual(data[2], 0)
+        XCTAssertEqual(data[3], 16384)
+        XCTAssertEqual(data[4], 32767)
+        XCTAssertEqual(data[5], 32767)
+    }
+
+    func testCommitWindowDeduplicatesPunctuatedAppleSpeechRunsAcrossBoundary() {
+        var window = RecognitionCommitWindow(contextSeconds: 2, sampleRate: 16_000)
+        let first = window.plan(sessionID: "s1", offset: 0, newSamples: [Float](repeating: 0, count: 48_000), isFinal: false)
+        let firstDecoded = SpeechTimingRuns.wordTimings(from: [
+            .init(text: "Wait,", start: 0.2, end: 0.6),
+            .init(text: " really?", start: 0.7, end: 1.2),
+            .init(text: " Yeah,", start: 1.4, end: 1.9)
+        ])
+        let firstCommitted = window.newWords(from: firstDecoded, for: first)
+        XCTAssertEqual(firstCommitted.map(\.word), ["Wait,", "really?"])
+        window.commit(first, words: firstCommitted)
+
+        let second = window.plan(sessionID: "s1", offset: 3.0, newSamples: [Float](repeating: 0, count: 32_000), isFinal: true)
+        let secondDecoded = SpeechTimingRuns.wordTimings(from: [
+            .init(text: "really", start: 0.75, end: 1.25),
+            .init(text: " Yeah,", start: 1.42, end: 1.92),
+            .init(text: " fast.", start: 3.20, end: 3.70)
+        ])
+        let secondCommitted = window.newWords(from: secondDecoded, for: second)
+        XCTAssertEqual(secondCommitted.map(\.word), ["Yeah,", "fast."])
+    }
+
+    func testStreamingPipelineRetainsSpeakerProbabilitiesAcrossMultiChunkStreamAndFlushesOnQuiet() async throws {
+        actor MockStreamingEngine: StreamingRecognitionEngine {
+            private(set) var hasActiveStream = false
+            private(set) var calls: [(count: Int, offset: Double, isFinal: Bool)] = []
+            private(set) var resets = 0
+            private var bufferedWords: [WordTiming] = []
+
+            func load() async throws {}
+            func unload() async { await resetStream() }
+            func recognize(_ samples: [Float]) async throws -> [WordTiming] { [] }
+            func resetStream() async {
+                hasActiveStream = false
+                bufferedWords.removeAll()
+                resets += 1
+            }
+
+            func stream(samples: [Float], sessionOffset: Double, isFinal: Bool) async throws -> [WordTiming] {
+                calls.append((samples.count, sessionOffset, isFinal))
+                if !hasActiveStream, !samples.isEmpty {
+                    hasActiveStream = true
+                }
+                if sessionOffset < 1.0 {
+                    // Hold words back until final flush to verify speaker-probability retention beyond 4.5 s.
+                    bufferedWords.append(contentsOf: [
+                        WordTiming(word: "Early", startTime: 0.2, endTime: 0.6),
+                        WordTiming(word: "phrase", startTime: 0.7, endTime: 1.8)
+                    ])
+                }
+                if isFinal {
+                    hasActiveStream = false
+                    let flushed = bufferedWords
+                    bufferedWords.removeAll()
+                    return flushed
+                }
+                return []
+            }
+        }
+
+        let engine = MockStreamingEngine()
+        let settings = JotSettings(defaults: UserDefaults(suiteName: "AppleSpeechEngineTests.\(UUID().uuidString)")!)
+        let loud = [Float](repeating: 0.2, count: AudioClock.samples(seconds: 3))
+        let quiet = [Float](repeating: 0, count: AudioClock.samples(seconds: 3))
+        let pipeline = SpeechPipeline(
+            settings: settings,
+            engine: engine,
+            detectSpeech: { samples in
+                // Loud chunks have speech; zero chunks do not.
+                let prob: Float = samples.first.map { abs($0) > 0.01 } == true ? 0.9 : 0.0
+                return [Float](repeating: prob, count: max(1, samples.count / 4096))
+            },
+            diarize: { samples in
+                let frames = max(1, samples.count / 1280) // 0.08 s per frame
+                return (0..<frames).map { (frame: $0, probabilities: [0.95, 0.02, 0.02, 0.01]) }
+            }
+        )
+        let startedAt = Date()
+        // Chunk 0 (0..3 s): speech opens stream; words remain unfinalized.
+        let out0 = try await pipeline.infer(AudioJob(sessionID: "s1", startedAt: startedAt, offset: 0, samples: loud, ticket: UUID(), isFinal: false))
+        XCTAssertTrue(out0.transcripts.isEmpty)
+        let activeAfter0 = await engine.hasActiveStream
+        XCTAssertTrue(activeAfter0)
+        // Chunk 1 (3..6 s): continuous speech keeps stream open.
+        let out1 = try await pipeline.infer(AudioJob(sessionID: "s1", startedAt: startedAt, offset: 3, samples: loud, ticket: UUID(), isFinal: false))
+        XCTAssertTrue(out1.transcripts.isEmpty)
+        // Chunk 2 (6..9 s): quiet chunk closes & flushes the open stream, preserving speaker attribution for 0.2..1.8 s (> 4.5 s ago!).
+        let out2 = try await pipeline.infer(AudioJob(sessionID: "s1", startedAt: startedAt, offset: 6, samples: quiet, ticket: UUID(), isFinal: false))
+        XCTAssertEqual(out2.text, "Early phrase")
+        XCTAssertEqual(out2.transcripts.count, 1)
+        XCTAssertEqual(out2.transcripts[0].speakerID, "speaker-1")
+        XCTAssertEqual(out2.transcripts[0].startSeconds, 0.2, accuracy: 1e-6)
+        XCTAssertEqual(out2.transcripts[0].endSeconds, 1.8, accuracy: 1e-6)
+        let activeAfter2 = await engine.hasActiveStream
+        XCTAssertFalse(activeAfter2)
+        // Chunk 3 (9..12 s): quiet chunk with no active stream skips the engine completely.
+        let out3 = try await pipeline.infer(AudioJob(sessionID: "s1", startedAt: startedAt, offset: 9, samples: quiet, ticket: UUID(), isFinal: false))
+        XCTAssertTrue(out3.transcripts.isEmpty)
+        let callCount = await engine.calls.count
+        XCTAssertEqual(callCount, 3)
+    }
+}

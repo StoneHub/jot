@@ -43,8 +43,9 @@ public struct LabVariant: Codable, Sendable, Equatable {
     /// Capture, recognition and cleanup: a variant that changes one of these gets its own recognition run.
     public static let recognitionKeys: Set<String> = [
         JotSettings.chunkMaximumSeconds, JotSettings.chunkSilenceSeconds, JotSettings.silenceLevel, JotSettings.speechGate,
-        JotSettings.dropFillerOnlyBlocks, JotDefaultsKey.cleanUpTranscriptions, JotSettings.phrasePause, JotSettings.phraseMaximumSeconds,
-        JotSettings.phraseMinimumWords, JotSettings.cleanupMaximumTokens, JotSettings.cleanupInstructions,
+        JotSettings.recognitionEngine, JotSettings.dropFillerOnlyBlocks, JotDefaultsKey.cleanUpTranscriptions,
+        JotSettings.phrasePause, JotSettings.phraseMaximumSeconds, JotSettings.phraseMinimumWords,
+        JotSettings.cleanupMaximumTokens, JotSettings.cleanupInstructions,
     ]
 
     /// Reads a variants file: a JSON array of `{"name": …, "settings": {key: value}}`, keys as `jot settings` lists them.

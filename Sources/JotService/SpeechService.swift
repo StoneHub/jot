@@ -568,7 +568,7 @@ public final class SpeechService: ObservableObject {
         if !switchingInput { capture.resetInputSearch() }
         cachedModelBytes = ModelCache.bytesOnDisk()
         if cachedModelBytes == 0 && !confirmingDownload && !modelsLoaded {
-            downloadPrompt = ModelCache.expectedBytes
+            downloadPrompt = expectedModelBytes
             return
         }
         downloadPrompt = nil
@@ -647,7 +647,7 @@ public final class SpeechService: ObservableObject {
             if let failure = recording.startupFailure { notice = failure }
             return 0
         }
-        let pending = ModelCache.bytesOnDisk() == 0 ? ModelCache.expectedBytes : 0
+        let pending = ModelCache.bytesOnDisk() == 0 ? expectedModelBytes : 0
         prepare(confirmingDownload: true)
         return pending
     }
