@@ -99,6 +99,8 @@ public final class SpeechService: ObservableObject {
     }
     /// A fresh listening start opens Live; input changes preserve the current tab.
     @Published public private(set) var livePresentationRevision = 0
+    /// Requests that the main window switch to Live (for example when clicking the menu bar live strip).
+    public func showLive() { livePresentationRevision &+= 1 }
     /// Explicit recording/capture lifecycle state machine, orthogonal to `lifecycle` (model readiness).
     @Published public private(set) var recording = RecordingLifecycle()
     public var startupFailure: String? { recording.startupFailure }
@@ -269,7 +271,7 @@ public final class SpeechService: ObservableObject {
     }
     /// When the running meeting began. Renames and the automatic pauses that keep a meeting keep its start; after an
     /// update relaunch it restarts from the restore, since the handoff carries only the title.
-    private(set) var meetingStartedAt: Date?
+    public private(set) var meetingStartedAt: Date?
     /// Sessions the running meeting recorded into, oldest first: an automatic pause continues it in a new session.
     /// End meeting exports each of them. Memory only; after an update relaunch only the parts from then on are known.
     var meetingParts: [String] = []
