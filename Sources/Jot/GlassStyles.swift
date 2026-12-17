@@ -16,10 +16,26 @@ struct GlassSurface: ViewModifier {
         }
     }
 }
-struct GlassStage: ViewModifier {
+/// Interactive Liquid Glass surface on macOS 26+, a tinted material on earlier systems.
+struct InteractiveGlassSurface: ViewModifier {
+    var tint: Color = .clear
+    var radius: CGFloat = JotTheme.Radius.group
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) {
-            GlassEffectContainer(spacing: 16) { content }
+            content.glassEffect(.regular.tint(tint).interactive(), in: RoundedRectangle(cornerRadius: radius))
+        } else {
+            content
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: radius))
+                .overlay(RoundedRectangle(cornerRadius: radius).fill(tint))
+        }
+    }
+}
+
+struct GlassStage: ViewModifier {
+    var spacing: CGFloat = 16
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { content }
         } else { content }
     }
 }
@@ -93,5 +109,32 @@ struct PrimaryGlassButton: ViewModifier {
     func body(content: Content) -> some View {
         if #available(macOS 26.0, *) { content.buttonStyle(.glassProminent) }
         else { content.buttonStyle(.borderedProminent) }
+    }
+}
+struct GlassPillButton: ViewModifier {
+    var prominent = false
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            if prominent {
+                content
+                    .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.capsule)
+            } else {
+                content
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.capsule)
+                    .tint(nil)
+            }
+        } else {
+            if prominent {
+                content
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+            } else {
+                content
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+            }
+        }
     }
 }

@@ -30,7 +30,6 @@ private struct ControlRow<Control: View>: View {
 
 struct ServiceControls: View {
     @ObservedObject var service: SpeechService
-    var compact = false
     private var captureUnavailable: Bool { service.startupFailure != nil || service.isQuitting }
     private var statusDot: Color {
         if service.startupFailure != nil { return .red }
@@ -99,7 +98,7 @@ struct ServiceControls: View {
 }
 
 /// Persistent startup failure callout: stays visible while capture is blocked so Settings → Privacy recovery stays reachable.
-private struct StartupFailureBanner: View {
+struct StartupFailureBanner: View {
     let message: String
     let historyUnavailable: Bool
 
@@ -207,18 +206,6 @@ struct MicrophoneRow: View {
     }
 }
 
-/// The menu's last line of the recording session. Observes the rows, so each saved row redraws this line and not the menu.
-private struct LastSentence: View {
-    @ObservedObject var library: SessionLibrary
-    @ObservedObject var timeline: ListeningTimeline
-    var body: some View {
-        if let last = library.recent.first(where: { $0.sessionID == timeline.activeSessionID }) {
-            Text(last.text).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
-                .help("Last transcribed sentence")
-        }
-    }
-}
-
 /// One row to record a named meeting; ending it saves the transcript and shows the file.
 private struct MeetingControls: View {
     @ObservedObject var service: SpeechService
@@ -278,7 +265,7 @@ private struct DictationModelsRow: View {
 }
 
 /// Asks before the first model download so the user chooses when to spend the bandwidth.
-private struct ModelDownloadPrompt: View {
+struct ModelDownloadPrompt: View {
     @ObservedObject var service: SpeechService
     let bytes: Int64
     var body: some View {
@@ -311,7 +298,7 @@ private struct ModelDownloadPrompt: View {
 }
 
 /// Stays visible until every permission is granted; the one button does whatever macOS still allows.
-private struct PermissionBanner: View {
+struct PermissionBanner: View {
     @ObservedObject var service: SpeechService
     var body: some View {
         HStack(spacing: 10) {
@@ -333,44 +320,5 @@ struct ResourceReadoutView<Content: View>: View {
     var body: some View {
         content(readout.snapshot)
             .background(WindowVisibility { readout.setVisible($0, reader: reader) })
-    }
-}
-
-struct MenuControls: View {
-    @Environment(\.jotAccent) private var accent
-    @ObservedObject var service: SpeechService
-    let delegate: JotDelegate
-    @Environment(\.openWindow) private var openWindow
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                JotBrand(compact: true)
-                Spacer()
-                Button("Open", systemImage: "arrow.up.forward") {
-                    delegate.openAction = { openWindow(id: "main") }
-                    delegate.showWindow()
-                }.modifier(GlassButton())
-            }
-            ServiceControls(service: service, compact: true)
-                .padding(JotTheme.Padding.card).modifier(GlassSurface(accent: JotTheme.Tint.panel))
-            AppUpdateMenuLine(updater: delegate.updater) {
-                delegate.openAction = { openWindow(id: "main") }
-                delegate.showUpdates()
-            }
-            HStack {
-                ResourceReadoutView(readout: service.resourceReadout) { resources in
-                    Text("CPU \(resources.cpuText) · \(resources.memoryText)")
-                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if service.startupFailure == nil && !service.isQuitting && service.modelsLoaded && !service.isTransitioning {
-                    Button("Unload Models") { service.unloadModels() }.buttonStyle(.plain)
-                        .help("Frees the speech models' memory. Listening stops first; Resume loads them again.")
-                }
-                Button(service.isQuitting ? "Quitting…" : "Quit") { NSApp.terminate(nil) }.buttonStyle(.plain)
-            }
-            if service.ambientEnabled { LastSentence(library: service.library, timeline: service.timeline) }
-        }.padding(18).frame(width: 350)
-            .modifier(GlassStage()).background(JotBackdrop()).tint(accent)
     }
 }

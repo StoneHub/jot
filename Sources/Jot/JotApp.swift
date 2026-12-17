@@ -171,6 +171,11 @@ final class JotDelegate: NSObject, NSApplicationDelegate {
         updater.revealRequested = true
         showWindow()
     }
+    /// The menu bar's live strip: the main window, on Live.
+    func showLive() {
+        service.showLive()
+        showWindow()
+    }
     func showWindow() {
         NSApp.setActivationPolicy(.regular)
         openAction?()

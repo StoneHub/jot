@@ -79,6 +79,10 @@ struct ServiceGuidanceChecks {
             try await checkActivity(service)
             return
         }
+        if ProcessInfo.processInfo.environment["JOT_MENU_FLYOUT_WINDOW_CHECKS"] == "1" {
+            try await checkMenuFlyout(service)
+            return
+        }
         let delegate = JotDelegate() // Not the NSApp delegate: applicationDidFinishLaunching is never called.
         let root = TranscriptView(service: service, library: service.library, setup: SetupFlow(), delegate: delegate)
         let host = NSHostingView(rootView: root)
@@ -165,6 +169,7 @@ struct ServiceGuidanceChecks {
         precondition(!service.capture.running && !service.modelsLoaded, "Window checks changed capture or model state")
         window.orderOut(nil)
         try await checkActivity(service)
+        try await checkMenuFlyout(service)
     }
 
     @MainActor static func checkResourceVisibility() async throws {
@@ -357,6 +362,172 @@ struct ServiceGuidanceChecks {
         }
         precondition(!service.capture.running && !service.modelsLoaded && service.library.store == nil,
                      "Activity fixtures must not change capture, models or open history")
+    }
+
+    @MainActor static func checkMenuFlyout(_ service: SpeechService) async throws {
+        let delegate = JotDelegate()
+        let now = Date()
+        struct CaseSpec {
+            let name: String
+            let fixture: MenuFlyoutFixture
+            let recoveryNotice: String
+            let missingPermissions: Bool
+            let expectedIDs: [String]
+            let forbiddenIDs: [String]
+        }
+        let cases: [CaseSpec] = [
+            CaseSpec(
+                name: "listening",
+                fixture: MenuFlyoutFixture(
+                    isListening: true,
+                    modelsDownloaded: true,
+                    modelsLoaded: true,
+                    hideFnConflict: true,
+                    speaker: "Monroe",
+                    text: "Let’s ship the menu bar flyout first before touching the main window.",
+                    inputLevel: 6,
+                    inputName: "MacBook Pro Microphone",
+                    forceVisible: true
+                ),
+                recoveryNotice: "",
+                missingPermissions: false,
+                expectedIDs: ["service-pause-resume", "menu-live-strip", "start-meeting", "menu-dictation-toggle", "menu-microphone-picker", "menu-open-jot", "menu-quit"],
+                forbiddenIDs: ["end-meeting", "review-saved-dictation", "fix-permissions"]
+            ),
+            CaseSpec(
+                name: "meeting",
+                fixture: MenuFlyoutFixture(
+                    isListening: true,
+                    modelsDownloaded: true,
+                    modelsLoaded: true,
+                    hideFnConflict: true,
+                    meetingTitle: "Design Review",
+                    meetingStartedAt: now.addingTimeInterval(-862),
+                    speaker: "Monroe",
+                    text: "Option B with Liquid Glass pills for Open Jot and Quit.",
+                    inputLevel: 5,
+                    inputName: "MacBook Pro Microphone",
+                    forceVisible: true
+                ),
+                recoveryNotice: "",
+                missingPermissions: false,
+                expectedIDs: ["service-pause-resume", "menu-live-strip", "end-meeting", "menu-dictation-toggle", "menu-microphone-picker", "menu-open-jot", "menu-quit"],
+                forbiddenIDs: ["start-meeting", "review-saved-dictation"]
+            ),
+            CaseSpec(
+                name: "paused",
+                fixture: MenuFlyoutFixture(
+                    isListening: false,
+                    modelsDownloaded: true,
+                    modelsLoaded: true,
+                    hideFnConflict: true,
+                    text: "Last heard 2 min ago",
+                    inputName: "MacBook Pro Microphone",
+                    forceVisible: true
+                ),
+                recoveryNotice: "",
+                missingPermissions: false,
+                expectedIDs: ["service-pause-resume", "menu-live-strip", "start-meeting", "menu-dictation-toggle", "menu-microphone-picker", "menu-open-jot", "menu-quit"],
+                forbiddenIDs: ["end-meeting", "review-saved-dictation"]
+            ),
+            CaseSpec(
+                name: "attention",
+                fixture: MenuFlyoutFixture(
+                    isListening: true,
+                    modelsDownloaded: true,
+                    modelsLoaded: true,
+                    hideFnConflict: true,
+                    speaker: "Monroe",
+                    text: "Checking how alerts appear in the flyout.",
+                    inputLevel: 4,
+                    inputName: "MacBook Pro Microphone",
+                    forceVisible: true
+                ),
+                recoveryNotice: "Some dictated speech could not be inserted. Review saved dictation to copy the saved text.",
+                missingPermissions: true,
+                expectedIDs: ["service-pause-resume", "review-saved-dictation", "dictation-recovery-notice", "fix-permissions", "menu-open-jot", "menu-quit"],
+                forbiddenIDs: []
+            ),
+        ]
+
+        let savedMic = service.micPermission
+        let savedAX = service.accessibilityGranted
+        let savedRecovery = service.recoveryNotice
+        let savedDictation = service.dictationRequested
+        defer {
+            service.micPermission = savedMic
+            service.accessibilityGranted = savedAX
+            service.recoveryNotice = savedRecovery
+            if !savedDictation { service.disableDictation() }
+        }
+        service.dictationRequested = true
+
+        for spec in cases {
+            service.recoveryNotice = spec.recoveryNotice
+            service.micPermission = spec.missingPermissions ? .denied : .authorized
+            service.accessibilityGranted = !spec.missingPermissions
+            final class KeyableBorderlessWindow: NSWindow {
+                override var canBecomeKey: Bool { true }
+            }
+            let root = MenuControls(service: service, delegate: delegate, fixture: spec.fixture)
+                .environment(\.jotAccent, JotTheme.systemAccent)
+                .modifier(GlassSurface(radius: JotTheme.Radius.surface))
+                .padding(16)
+                .background(
+                    LinearGradient(
+                        colors: [Color(red: 0.11, green: 0.14, blue: 0.21), Color(red: 0.07, green: 0.09, blue: 0.13)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+            let host = NSHostingView(rootView: root)
+            let fitting = host.fittingSize
+            let window = KeyableBorderlessWindow(
+                contentRect: NSRect(x: 0, y: 0, width: max(340, fitting.width), height: max(220, fitting.height)),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            window.isOpaque = true
+            window.hasShadow = true
+            window.contentView = host
+            window.center()
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            await settle(window)
+            let updatedSize = host.fittingSize
+            if abs(updatedSize.height - window.contentRect(forFrameRect: window.frame).height) > 2 {
+                window.setContentSize(NSSize(width: max(340, updatedSize.width), height: updatedSize.height))
+                await settle(window)
+            }
+            try snapshot(host, name: "menu-flyout-\(spec.name)")
+            for id in spec.expectedIDs {
+                guard let el = find(id, in: host) else {
+                    for node in elements(host) {
+                        print("AX[\(spec.name)]: \(node.accessibilityRole()?.rawValue ?? "") id=\(node.accessibilityIdentifier() ?? "") label=\(node.accessibilityLabel() ?? "") title=\(node.accessibilityTitle() ?? "")")
+                    }
+                    throw Failure.missing("\(spec.name):\(id)")
+                }
+                let frame = el.accessibilityFrame()
+                let content = window.convertToScreen(window.contentView!.bounds)
+                guard frame.width > 0 && frame.height > 0 && content.insetBy(dx: -2, dy: -2).contains(frame) else {
+                    print("Menu flyout outside viewport: \(spec.name):\(id) frame=\(frame) content=\(content)")
+                    throw Failure.outsideWindow("\(spec.name):\(id)")
+                }
+            }
+            for id in spec.forbiddenIDs {
+                precondition(find(id, in: host) == nil, "Unexpected element \(id) in menu flyout state \(spec.name)")
+            }
+            let labels = elements(host).compactMap { $0.accessibilityLabel() ?? $0.accessibilityTitle() }
+            precondition(!labels.contains { $0.localizedCaseInsensitiveContains("Unload Models") },
+                         "Menu flyout must not show Unload Models")
+            precondition(!labels.contains { $0.hasPrefix("CPU ") },
+                         "Menu flyout must not show CPU readout")
+            window.orderOut(nil)
+        }
+        precondition(!service.capture.running && !service.modelsLoaded && service.library.store == nil,
+                     "Menu flyout checks must not change capture, models or open history")
+        print("PASS: menu bar flyout states render cleanly without CPU/Memory or Unload Models.")
     }
 
     @MainActor struct ActivityFixturePage: View {
