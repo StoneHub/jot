@@ -4,7 +4,7 @@
 
 Say it once. Jot types it where you are and remembers who said it, all on your Mac.
 
-Updated December 2026 (post-0.3.9). [AGENTS.md](../AGENTS.md) governs delivery and preservation; [SWARM.md](SWARM.md) governs claims and integration. GitHub issues hold the work; this page orders current Mac priorities.
+Updated December 2026 (post-0.3.9). [AGENTS.md](../AGENTS.md) governs delivery and preservation. GitHub issues hold the work; this page orders current Mac priorities.
 
 Shipped baseline:
 - Core architecture & modules: direct owners in `JotService` (#401), `RecordingLifecycle` state machine with loud-closed startup failures and bounded Quit draining, `DictationRecovery` separated from delivery, shared `FieldAssist` lifecycle across suggestions and typo fixes, `JotEngine` (#220) with `RecognitionEngine` seam (#367), `JotLabCore` extracted with `jot-lab` unbundled (#406), Swift 6 complete strict concurrency, and direct `FoundationModels` calls (#391).
