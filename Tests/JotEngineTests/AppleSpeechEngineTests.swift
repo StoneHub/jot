@@ -166,4 +166,58 @@ final class AppleSpeechEngineTests: XCTestCase {
         let callCount = await engine.calls.count
         XCTAssertEqual(callCount, 3)
     }
+
+    func testLiveDictationKeepsStreamOpenAcrossBriefSilenceAndEnablesVolatile() async throws {
+        actor LiveStubEngine: StreamingRecognitionEngine {
+            private(set) var hasActiveStream = false
+            private(set) var calls: [(offset: Double, sampleCount: Int, isFinal: Bool, volatile: Bool)] = []
+
+            func load() async throws {}
+            func unload() async { await resetStream() }
+            func recognize(_ samples: [Float]) async throws -> [WordTiming] { [] }
+            func resetStream() async { hasActiveStream = false }
+            func stream(samples: [Float], sessionOffset: Double, isFinal: Bool) async throws -> [WordTiming] { [] }
+            func stream(samples: [Float], sessionOffset: Double, isFinal: Bool, volatile: Bool) async throws -> [WordTiming] {
+                calls.append((sessionOffset, samples.count, isFinal, volatile))
+                if !hasActiveStream, !samples.isEmpty { hasActiveStream = true }
+                if isFinal { hasActiveStream = false }
+                return []
+            }
+        }
+
+        let engine = LiveStubEngine()
+        let settings = JotSettings(defaults: UserDefaults(suiteName: "AppleSpeechEngineTests.\(UUID().uuidString)")!)
+        let loudSlice = [Float](repeating: 0.2, count: AudioClock.samples(seconds: 0.2))
+        let quietSlice = [Float](repeating: 0, count: AudioClock.samples(seconds: 0.2))
+        let leadingQuietPrefix = [Float](repeating: 0, count: AudioClock.samples(seconds: 1.2))
+        let pipeline = SpeechPipeline(
+            settings: settings,
+            engine: engine,
+            detectSpeech: { samples in
+                let prob: Float = samples.first.map { abs($0) > 0.01 } == true ? 0.9 : 0.0
+                return [Float](repeating: prob, count: max(1, samples.count / 1024))
+            }
+        )
+        let startedAt = Date()
+        // Real timeline shape: quiet audio accumulates before onset and flushes with isFinal: true on first loud drain.
+        // Only its trailing 250 ms should be kept as pre-roll and prepended when speech opens the stream (R2-F2).
+        _ = try await pipeline.infer(AudioJob(sessionID: "live1", startedAt: startedAt, offset: 0.0, samples: leadingQuietPrefix, ticket: UUID(), isFinal: true, keepsFillers: true, isLiveDictation: true))
+        let activeBeforeSpeech = await engine.hasActiveStream
+        XCTAssertFalse(activeBeforeSpeech)
+        _ = try await pipeline.infer(AudioJob(sessionID: "live1", startedAt: startedAt, offset: 1.2, samples: loudSlice, ticket: UUID(), isFinal: false, keepsFillers: true, isLiveDictation: true))
+        // A brief 200 ms breath must NOT close the live stream before explicit pause (`isFinal: true`).
+        _ = try await pipeline.infer(AudioJob(sessionID: "live1", startedAt: startedAt, offset: 1.4, samples: quietSlice, ticket: UUID(), isFinal: false, keepsFillers: true, isLiveDictation: true))
+        let stillActive = await engine.hasActiveStream
+        XCTAssertTrue(stillActive, "Brief inter-word breath must not finalize an open live-tap stream")
+        // Explicit silence pause (`isFinal: true`) closes the stream cleanly.
+        _ = try await pipeline.infer(AudioJob(sessionID: "live1", startedAt: startedAt, offset: 1.6, samples: quietSlice, ticket: UUID(), isFinal: true, keepsFillers: true, isLiveDictation: true))
+        let afterFinal = await engine.hasActiveStream
+        XCTAssertFalse(afterFinal)
+        let calls = await engine.calls
+        XCTAssertEqual(calls.count, 3)
+        XCTAssertEqual(calls[0].offset, 0.95, accuracy: 1e-6, "Trailing 250 ms pre-roll must be prepended at offset 0.95")
+        XCTAssertEqual(calls[0].sampleCount, AudioClock.samples(seconds: 0.25) + loudSlice.count)
+        XCTAssertTrue(calls.allSatisfy(\.volatile), "Live-tap dictation slices must request volatile fast results")
+        XCTAssertEqual(calls.map(\.isFinal), [false, false, true])
+    }
 }

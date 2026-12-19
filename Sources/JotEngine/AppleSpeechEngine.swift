@@ -94,6 +94,7 @@ private actor SpeechResultCollector {
 @available(macOS 26, *)
 private final class ActiveSpeechStream {
     let originOffset: Double
+    let volatile: Bool
     var fedSamples: Int = 0
     let analyzer: SpeechAnalyzer
     let continuation: AsyncStream<AnalyzerInput>.Continuation
@@ -106,12 +107,14 @@ private final class ActiveSpeechStream {
 
     init(
         originOffset: Double,
+        volatile: Bool,
         analyzer: SpeechAnalyzer,
         continuation: AsyncStream<AnalyzerInput>.Continuation,
         collector: SpeechResultCollector,
         readTask: Task<Void, Error>
     ) {
         self.originOffset = originOffset
+        self.volatile = volatile
         self.analyzer = analyzer
         self.continuation = continuation
         self.collector = collector
@@ -130,12 +133,17 @@ public actor AppleSpeechEngine: StreamingRecognitionEngine {
     private var preparedLocale: Locale?
     private var pcmFormat: AVAudioFormat?
     private var activeStream: ActiveSpeechStream?
+    private var liveEmissionHandler: (@MainActor @Sendable (LiveSpeechEmission) -> Void)?
 
     public init(locale: Locale = .current) {
         self.requestedLocale = locale
     }
 
     public var hasActiveStream: Bool { activeStream != nil }
+
+    public func setLiveEmissionHandler(_ handler: (@MainActor @Sendable (LiveSpeechEmission) -> Void)?) async {
+        liveEmissionHandler = handler
+    }
 
     public func load() async throws {
         guard preparedLocale == nil else { return }
@@ -190,20 +198,28 @@ public actor AppleSpeechEngine: StreamingRecognitionEngine {
         active.readTask.cancel()
         await active.analyzer.cancelAndFinishNow()
         _ = try? await active.readTask.value
+        if active.volatile, let handler = liveEmissionHandler {
+            await handler(.reset)
+        }
     }
 
     public func stream(samples: [Float], sessionOffset: Double, isFinal: Bool) async throws -> [WordTiming] {
+        try await stream(samples: samples, sessionOffset: sessionOffset, isFinal: isFinal, volatile: false)
+    }
+
+    public func stream(samples: [Float], sessionOffset: Double, isFinal: Bool, volatile: Bool) async throws -> [WordTiming] {
         guard let locale = preparedLocale, let format = pcmFormat else {
             throw JotError.message("Prepare models before listening.")
         }
         var prefixWords: [WordTiming] = []
-        if let existing = activeStream, abs(sessionOffset - existing.expectedOffset) > 0.02 {
-            // Audio jumped past the open stream: flush what was already fed before opening a fresh stream.
+        if let existing = activeStream,
+           abs(sessionOffset - existing.expectedOffset) > 0.02 || existing.volatile != volatile {
+            // Audio jumped past the open stream or switched between ambient and live-volatile mode: flush before reopening.
             prefixWords = try await finishActiveStream(existing)
         }
         if activeStream == nil {
             guard !samples.isEmpty else { return prefixWords }
-            activeStream = try await openStream(originOffset: sessionOffset, locale: locale, format: format)
+            activeStream = try await openStream(originOffset: sessionOffset, locale: locale, format: format, volatile: volatile)
         }
         guard let active = activeStream else { return prefixWords }
         if !samples.isEmpty {
@@ -225,34 +241,49 @@ public actor AppleSpeechEngine: StreamingRecognitionEngine {
             throw JotError.message("Prepare models before listening.")
         }
         guard !samples.isEmpty else { return [] }
-        let stream = try await openStream(originOffset: 0, locale: locale, format: format)
+        let stream = try await openStream(originOffset: 0, locale: locale, format: format, volatile: false)
         let buffer = try Self.makeBuffer(samples: samples, format: format)
         stream.continuation.yield(AnalyzerInput(buffer: buffer))
         stream.fedSamples += samples.count
         return try await finishStream(stream)
     }
 
-    private func openStream(originOffset: Double, locale: Locale, format: AVAudioFormat) async throws -> ActiveSpeechStream {
-        let transcriber = makeTranscriber(for: locale)
+    private func openStream(originOffset: Double, locale: Locale, format: AVAudioFormat, volatile: Bool) async throws -> ActiveSpeechStream {
+        let transcriber = makeTranscriber(for: locale, volatile: volatile)
         let analyzer = SpeechAnalyzer(
             modules: [transcriber],
             options: .init(priority: .userInitiated, modelRetention: .processLifetime)
         )
         try await analyzer.prepareToAnalyze(in: format)
         let collector = SpeechResultCollector()
+        let handler = volatile ? liveEmissionHandler : nil
+        if let handler {
+            await handler(.reset)
+        }
         let readTask = Task {
-            for try await result in transcriber.results where result.isFinal {
+            for try await result in transcriber.results {
                 let fallbackStart = result.range.start.seconds
                 let fallbackEnd = result.range.end.seconds
-                var batch: [SpeechTimingRuns.Run] = []
-                for run in result.text.runs {
-                    let text = String(result.text[run.range].characters)
-                    let timeRange = run.audioTimeRange
-                    let start = timeRange?.start.seconds ?? fallbackStart
-                    let end = timeRange?.end.seconds ?? fallbackEnd
-                    batch.append(SpeechTimingRuns.Run(text: text, start: start, end: end))
+                let sessionStart = originOffset + (fallbackStart.isFinite ? max(0, fallbackStart) : 0)
+                let sessionEnd = fallbackEnd.isFinite ? originOffset + max(0, fallbackEnd) : originOffset + 0.01
+                if result.isFinal {
+                    var batch: [SpeechTimingRuns.Run] = []
+                    for run in result.text.runs {
+                        let text = String(result.text[run.range].characters)
+                        let timeRange = run.audioTimeRange
+                        let start = timeRange?.start.seconds ?? fallbackStart
+                        let end = timeRange?.end.seconds ?? fallbackEnd
+                        batch.append(SpeechTimingRuns.Run(text: text, start: start, end: end))
+                    }
+                    await collector.append(batch)
+                    if let handler {
+                        let finalText = String(result.text.characters)
+                        await handler(.final(text: finalText, sessionStart: sessionStart, sessionEnd: sessionEnd))
+                    }
+                } else if let handler, fallbackEnd.isFinite {
+                    let volatileText = String(result.text.characters)
+                    await handler(.volatile(text: volatileText, sessionStart: sessionStart, sessionEnd: sessionEnd))
                 }
-                await collector.append(batch)
             }
         }
         let (inputSequence, continuation) = AsyncStream<AnalyzerInput>.makeStream()
@@ -267,6 +298,7 @@ public actor AppleSpeechEngine: StreamingRecognitionEngine {
         }
         return ActiveSpeechStream(
             originOffset: originOffset,
+            volatile: volatile,
             analyzer: analyzer,
             continuation: continuation,
             collector: collector,
@@ -294,11 +326,11 @@ public actor AppleSpeechEngine: StreamingRecognitionEngine {
         }
     }
 
-    private func makeTranscriber(for locale: Locale) -> SpeechTranscriber {
+    private func makeTranscriber(for locale: Locale, volatile: Bool = false) -> SpeechTranscriber {
         SpeechTranscriber(
             locale: locale,
             transcriptionOptions: [],
-            reportingOptions: [],
+            reportingOptions: volatile ? [.volatileResults, .fastResults] : [],
             attributeOptions: [.audioTimeRange]
         )
     }

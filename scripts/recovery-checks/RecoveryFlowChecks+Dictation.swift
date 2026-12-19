@@ -80,6 +80,12 @@ extension RecoveryFlowChecks {
         var suspendNextDelivery = false
         var deliveryEntered: CheckedContinuation<Void, Never>?
         var resumeSuspendedDelivery: CheckedContinuation<DictationInput.DeliveryResult, Error>?
+        let name = "jot-live-tap-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = JotSettings(defaults: defaults)
+        // Cases 1-5 exercise the non-push chunk fallback path (Parakeet / stubbed infer).
+        try settings.set(JotSettings.recognitionEngine, RecognitionEngineChoice.parakeet.rawValue)
         let service = SpeechService(dependencies: .init(
             infer: { _, job, _ in
                 let token = job.samples.first.map { Int($0) } ?? 0
@@ -103,7 +109,7 @@ extension RecoveryFlowChecks {
             submitKey: { _, keyCode, modifiers in submittedKeys.append((keyCode, modifiers)) },
             now: { probe.now },
             cleanup: { _, _, _ in preconditionFailure("Live tap dictation should not invoke LLM prose cleanup") },
-            intelligenceAvailability: { .available }))
+            intelligenceAvailability: { .available }), settings: settings)
         defer { service.shutdown() }
         service.highlightTargetField = false; service.muteSpeakersDuringDictation = false
         service.keepAudioForSpeakerPass = false; service.cleanUpTranscriptions = false
@@ -215,7 +221,34 @@ extension RecoveryFlowChecks {
                      "Written-before-cancel chunk must end as .deliveryUnverified, got \(String(describing: service.dictation.currentAttempt))")
         precondition(!service.dictation.isActive && !service.dictation.isPending && !service.dictation.isLiveMode && !service.dictation.isBusy,
                      "Live dictation must settle cleanly after unverified mid-flight quiet stop")
-        print("PASS: live tap dictation streams chunks, handles silent Return cleanly, flushes tail and replays Return without duplicates, and handles trailing, aborted, and unverified mid-flight chunks on quiet stop.")
+
+        // 6. Fast volatile stream push: ignores stale emissions predating this tap (F4), commits stable prefix words
+        // before isFinal, ignores duplicate recordedRows, and splices only the remaining tail on Return.
+        probe.delivered.removeAll()
+        submittedKeys.removeAll()
+        let startOffset = service.timeline.ambientOffset
+        service.dictation.begin()
+        service.dictation.latch(eligibleAfter: 0)
+        // A stale final from an earlier discarded tap (ending at or before startOffset) must be ignored.
+        service.dictation.receiveLiveEmission(.final(text: "Discarded earlier tap.", sessionStart: 0, sessionEnd: startOffset))
+        service.dictation.receiveLiveEmission(.volatile(text: "Hey team", sessionStart: startOffset, sessionEnd: startOffset + 1.0))
+        service.dictation.receiveLiveEmission(.volatile(text: "Hey team, this streams", sessionStart: startOffset, sessionEnd: startOffset + 2.0))
+        service.dictation.receiveLiveEmission(.volatile(text: "Hey team, this streams fast", sessionStart: startOffset, sessionEnd: startOffset + 3.0))
+        await service.waitForRecoveryVerification()
+        precondition(probe.delivered == ["Hey", " team, this"],
+                     "Expected volatile local-agreement deltas (holding back trailing token) before isFinal, got \(probe.delivered)")
+        // Finalization pushes only the remaining tail and recordedRows must not duplicate it.
+        service.dictation.receiveLiveEmission(.final(text: "Hey team, this streams fast.", sessionStart: startOffset, sessionEnd: startOffset + 3.2))
+        probe.now += 0.2
+        service.ingestRecoveryVerification(samples: Array(repeating: Float(1), count: 3_200), at: probe.now)
+        service.dictation.endLive(submit: .init(keyCode: 36, modifiers: []))
+        await service.waitForRecoveryVerification()
+        precondition(probe.delivered == ["Hey", " team, this", " streams fast."],
+                     "Expected only uncommitted tail with period preserved and no recordedRows duplicate, got \(probe.delivered)")
+        precondition(submittedKeys.count == 1 && submittedKeys[0].0 == 36, "Expected Return replay after volatile stream push")
+        precondition(service.dictation.currentAttempt?.text == "Hey team, this streams fast.",
+                     "Expected full live text recorded in attempt, got \(String(describing: service.dictation.currentAttempt))")
+        print("PASS: live tap dictation streams chunks and fast volatile push deltas, handles silent Return cleanly, flushes tail and replays Return without duplicates, and handles trailing, aborted, and unverified mid-flight chunks on quiet stop.")
     }
 
     /// A silence-bounded block recognized as only "Mm-hmm." while listening is not saved and is recorded as filler only. The same words are kept as the first chunk of continuing speech and when held as a dictation, and a block with any other word is kept. The setting turns the filter off.

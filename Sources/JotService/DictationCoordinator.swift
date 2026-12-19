@@ -37,6 +37,9 @@ public final class DictationCoordinator {
     private var recoveryTask: Task<Void, Never>?
     private var liveEligibleAt = 0.0
     private var liveBuffer = LiveDictationBuffer()
+    private var volatileCommitter = LiveVolatileCommitter()
+    private var liveHoldBackPrefixes = Set<[String]>()
+    private var receivedLiveStreamEmission = false
     private var liveQueue: [String] = []
     private var liveDeliveryTask: Task<Void, Never>?
     private var liveAllVerified = true
@@ -106,9 +109,12 @@ public final class DictationCoordinator {
         closeChunk()
         if settings.bool(JotDefaultsKey.muteSpeakersDuringDictation) { speakerMute.begin() }
         vocabulary = currentVocabulary()
+        liveHoldBackPrefixes = vocabulary.dictationMultiWordPrefixes()
         cleanup.cancelDictationCleanup()
         attemptStartOffset = timeline.ambientOffset
         liveBuffer = LiveDictationBuffer()
+        volatileCommitter.reset()
+        receivedLiveStreamEmission = false
         liveQueue.removeAll()
         liveDeliveryTask?.cancel(); liveDeliveryTask = nil
         liveAllVerified = true
@@ -135,9 +141,42 @@ public final class DictationCoordinator {
         setNotice("Dictating… press Return, click Send, or tap \(shortcut().displayName) to stop.")
     }
 
+    /// Receives real-time volatile and finalized emissions pushed straight from a streaming recognition engine
+    /// during latched live-tap dictation, committing stable leading words before waiting for a phrase pause.
+    func receiveLiveEmission(_ emission: LiveSpeechEmission) {
+        guard isLiveMode, isActive || isPending else { return }
+        switch emission {
+        case .reset:
+            volatileCommitter.reset()
+            return
+        case .volatile(let text, let sessionStart, let sessionEnd):
+            guard sessionEnd > attemptStartOffset + 0.001,
+                  attemptEndOffset.map({ sessionStart < $0 + 0.001 }) ?? true else { return }
+            receivedLiveStreamEmission = true
+            let delta = volatileCommitter.observeVolatile(text: text, rangeEnd: sessionEnd, holdBackPrefixes: liveHoldBackPrefixes)
+            enqueueLiveStreamDelta(delta)
+        case .final(let text, let sessionStart, let sessionEnd):
+            guard sessionEnd > attemptStartOffset + 0.001,
+                  attemptEndOffset.map({ sessionStart < $0 + 0.001 }) ?? true else { return }
+            receivedLiveStreamEmission = true
+            let delta = volatileCommitter.observeFinal(text: text)
+            enqueueLiveStreamDelta(delta)
+        }
+    }
+
+    private func enqueueLiveStreamDelta(_ delta: String) {
+        guard !delta.isEmpty else { return }
+        let cleaned = vocabulary.applyingToDictation(DictationCleanup.applying(to: delta))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        liveQueue.append(cleaned)
+        if isActive { kickLiveDelivery() }
+    }
+
     /// Streams newly recognized rows into the focused field while latched live-tap dictation is active.
+    /// Skipped when the streaming engine is already pushing volatile/final emissions directly.
     func receiveRecognizedRows(_ rows: [Transcript], for job: AudioJob) {
-        guard isLiveMode, isActive || isPending,
+        guard isLiveMode, !receivedLiveStreamEmission, isActive || isPending,
               let attempt = recovery.currentAttempt, attempt.sessionID == job.sessionID else { return }
         if let end = attemptEndOffset, job.offset >= end - 0.001 { return }
         let jobEnd = job.offset + AudioClock.seconds(samples: job.samples.count)
@@ -325,6 +364,7 @@ public final class DictationCoordinator {
     /// attempt still in `currentAttempt`, perhaps one kept for review, is not this tap's to delete.
     func cancelTap() {
         speakerMute.end(); highlight.hide()
+        let wasLiveActive = isActive && isLiveMode
         liveDeliveryTask?.cancel(); liveDeliveryTask = nil
         liveQueue.removeAll()
         input.discardTarget()
@@ -332,8 +372,10 @@ public final class DictationCoordinator {
         markPerformance(.dictationCancelled)
         recovery.discardCurrentTap()
         recoveryTask?.cancel(); recoveryTask = nil
+        volatileCommitter.reset(); receivedLiveStreamEmission = false
         isActive = false; isPending = false; isLiveMode = false; ticket = UUID()
         attemptEndOffset = nil
+        if wasLiveActive { closeChunk() }
         setRecoveryNotice("Current dictation discarded. Listening history was kept.")
     }
 
@@ -355,6 +397,7 @@ public final class DictationCoordinator {
         recovery.discardForHistoryReset()
         liveDeliveryTask?.cancel(); liveDeliveryTask = nil
         liveQueue.removeAll()
+        volatileCommitter.reset(); receivedLiveStreamEmission = false
         recoveryTask?.cancel(); recoveryTask = nil
         isActive = false; isPending = false; isLiveMode = false; attemptEndOffset = nil
         speakerMute.end(); highlight.hide(); input.discardTarget()
@@ -413,6 +456,8 @@ public final class DictationCoordinator {
                 isPending = false
                 attemptEndOffset = nil
                 liveQueue.removeAll()
+                volatileCommitter.reset()
+                receivedLiveStreamEmission = false
                 recovery.clearIfSessionDeleted(attemptID: id)
                 recoveryTask = nil
             }
@@ -463,6 +508,8 @@ public final class DictationCoordinator {
                 isPending = false
                 attemptEndOffset = nil
                 liveQueue.removeAll()
+                volatileCommitter.reset()
+                receivedLiveStreamEmission = false
                 recovery.clearIfSessionDeleted(attemptID: id)
                 recoveryTask = nil
             }

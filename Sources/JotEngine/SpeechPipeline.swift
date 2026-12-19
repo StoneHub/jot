@@ -249,7 +249,14 @@ public actor SpeechPipeline {
     private let fixedEngine: (any RecognitionEngine)?
     private var managedEngine: (any RecognitionEngine)?
     private var loadedEngineChoice: RecognitionEngineChoice?
+    private var liveEmissionHandler: (@MainActor @Sendable (LiveSpeechEmission) -> Void)?
+    private let streamingEngineLoadedLock = OSAllocatedUnfairLock(initialState: false)
     private var activeEngine: (any RecognitionEngine)? { fixedEngine ?? managedEngine }
+    /// Pre-roll slice retained before a live-tap speech onset so the first 100 ms of speech is not clipped if VAD misses it.
+    private var livePreRoll: (offset: Double, samples: [Float])?
+    private static let livePreRollMaxSamples = AudioClock.samples(seconds: 0.25)
+    /// True when the currently loaded recognition engine supports fast streaming (e.g. Apple Speech).
+    public nonisolated var isStreamingEngineLoaded: Bool { streamingEngineLoadedLock.withLock { $0 } }
     /// Earliest session-clock time that may still have unfinalized words inside an open `StreamingRecognitionEngine`.
     private var streamUnfinalizedStart: Double?
     private var vad: VadManager?
@@ -298,18 +305,32 @@ public actor SpeechPipeline {
 
     internal var retainedProbabilityFrames: [Int: [Float]] { probabilities }
 
+    public func setLiveEmissionHandler(_ handler: (@MainActor @Sendable (LiveSpeechEmission) -> Void)?) async {
+        liveEmissionHandler = handler
+        if let streaming = activeEngine as? any StreamingRecognitionEngine {
+            await streaming.setLiveEmissionHandler(handler)
+        }
+    }
+
     public func prepare() async throws {
         if let fixedEngine {
             try await fixedEngine.load()
         } else {
             let desired = SpeechEngineCatalog.resolvedChoice(for: settings)
             if managedEngine == nil || loadedEngineChoice != desired {
+                streamingEngineLoadedLock.withLock { $0 = false }
                 if let previous = managedEngine { await previous.unload() }
                 let created = try SpeechEngineCatalog.makeEngine(for: desired)
                 managedEngine = created
                 loadedEngineChoice = desired
             }
             try await managedEngine?.load()
+        }
+        if let streaming = activeEngine as? any StreamingRecognitionEngine {
+            await streaming.setLiveEmissionHandler(liveEmissionHandler)
+            streamingEngineLoadedLock.withLock { $0 = true }
+        } else {
+            streamingEngineLoadedLock.withLock { $0 = false }
         }
         try Task.checkCancellation()
         if vad == nil { vad = try await VadManager() }
@@ -337,6 +358,8 @@ public actor SpeechPipeline {
             loadedEngineChoice = nil
         }
         vad = nil; diarizer = nil; lastSpeaker = nil; speakerFeed.reset()
+        livePreRoll = nil
+        streamingEngineLoadedLock.withLock { $0 = false }
         probabilities.removeAll(keepingCapacity: false)
         recognitionWindow.reset()
         speechActivity.reset()
@@ -368,6 +391,7 @@ public actor SpeechPipeline {
             diarizer?.reset(); customResetDiarizer?()
             speakerFeed.reset(); probabilities.removeAll(); recognitionWindow.reset(); speechActivity.reset()
             streamUnfinalizedStart = nil
+            livePreRoll = nil
             sessionID = job.sessionID; baseOffset = job.offset; lastSpeaker = nil
         }
         expectedOffset = job.offset + Double(job.samples.count) / 16000
@@ -558,21 +582,47 @@ public actor SpeechPipeline {
         probabilities = probabilities.filter { $0.key >= keepFrom }
         let hadActiveStream = await engine.hasActiveStream
         guard heardSpeech || hadActiveStream else {
+            if job.isLiveDictation && !job.samples.isEmpty {
+                let take = min(job.samples.count, Self.livePreRollMaxSamples)
+                let tailStart = job.samples.count - take
+                let tailOffset = job.offset + AudioClock.seconds(samples: tailStart)
+                livePreRoll = (offset: tailOffset, samples: Array(job.samples[tailStart...]))
+            } else {
+                livePreRoll = nil
+            }
             speechActivity.prune(before: jobEnd)
             if job.isFinal { speechActivity.reset() }
             return SpeechOutput(transcripts: [], text: "", processingSeconds: Date().timeIntervalSince(begin), speechProbability: speechProbability)
         }
-        let shouldFinalize = job.isFinal || !heardSpeech
-        if streamUnfinalizedStart == nil, !job.samples.isEmpty {
-            streamUnfinalizedStart = job.offset
+        var streamSamples = job.samples
+        var streamOffset = job.offset
+        if job.isLiveDictation, !hadActiveStream, let pre = livePreRoll {
+            let preEnd = pre.offset + AudioClock.seconds(samples: pre.samples.count)
+            if abs(preEnd - job.offset) <= 0.02 {
+                streamSamples = pre.samples + job.samples
+                streamOffset = pre.offset
+            }
+        }
+        livePreRoll = nil
+        // During live-tap dictation, short 200 ms slices may span brief inter-word breaths; only finalize
+        // on explicit silence/stop (`job.isFinal`) so continuous acoustic context and volatile agreement stay intact.
+        let shouldFinalize = job.isLiveDictation ? job.isFinal : (job.isFinal || !heardSpeech)
+        if streamUnfinalizedStart == nil, !streamSamples.isEmpty {
+            streamUnfinalizedStart = streamOffset
         }
         try Task.checkCancellation()
         let words: [WordTiming]
         do {
-            words = try await engine.stream(samples: job.samples, sessionOffset: job.offset, isFinal: shouldFinalize)
+            words = try await engine.stream(
+                samples: streamSamples,
+                sessionOffset: streamOffset,
+                isFinal: shouldFinalize,
+                volatile: job.isLiveDictation
+            )
         } catch {
             await engine.resetStream()
             streamUnfinalizedStart = nil
+            livePreRoll = nil
             speechActivity.reset()
             throw error
         }
