@@ -188,7 +188,34 @@ extension RecoveryFlowChecks {
                      "Aborted mid-flight chunk must be retained for review, got \(String(describing: service.dictation.currentAttempt))")
         precondition(!service.dictation.isActive && !service.dictation.isPending && !service.dictation.isLiveMode && !service.dictation.isBusy,
                      "Live dictation must settle cleanly after mid-flight quiet stop")
-        print("PASS: live tap dictation streams chunks, handles silent Return cleanly, flushes tail and replays Return without duplicates, and retains trailing or mid-flight speech on quiet stop.")
+
+        // 5. If a cancelled mid-flight delivery returns unverified (text already written before Send click),
+        // it must commit as .deliveryUnverified rather than .deliveryFailed (R3-F1 / R3-F2).
+        probe.delivered.removeAll()
+        submittedKeys.removeAll()
+        suspendNextDelivery = true
+        service.dictation.begin()
+        service.dictation.latch(eligibleAfter: 0)
+        let enteredUnverified = Task { @MainActor in
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                if resumeSuspendedDelivery != nil { c.resume() } else { deliveryEntered = c }
+            }
+        }
+        probe.now += 1.5
+        service.ingestRecoveryVerification(samples: Array(repeating: Float(4), count: 24_000), at: probe.now)
+        await enteredUnverified.value
+        service.dictation.endLiveQuietly()
+        resumeSuspendedDelivery?.resume(returning: DictationInput.DeliveryResult(
+            verified: false, path: "accessibility", outcome: "cancelled_after_write",
+            targetApp: "com.apple.TextEdit", targetPID: 1, role: "AXTextArea", subrole: nil))
+        resumeSuspendedDelivery = nil
+        await service.waitForRecoveryVerification()
+        precondition(service.dictation.currentAttempt?.text == "Mid-flight chunk."
+                     && service.dictation.currentAttempt?.state == .deliveryUnverified,
+                     "Written-before-cancel chunk must end as .deliveryUnverified, got \(String(describing: service.dictation.currentAttempt))")
+        precondition(!service.dictation.isActive && !service.dictation.isPending && !service.dictation.isLiveMode && !service.dictation.isBusy,
+                     "Live dictation must settle cleanly after unverified mid-flight quiet stop")
+        print("PASS: live tap dictation streams chunks, handles silent Return cleanly, flushes tail and replays Return without duplicates, and handles trailing, aborted, and unverified mid-flight chunks on quiet stop.")
     }
 
     /// A silence-bounded block recognized as only "Mm-hmm." while listening is not saved and is recorded as filler only. The same words are kept as the first chunk of continuing speech and when held as a dictation, and a block with any other word is kept. The setting turns the filter off.

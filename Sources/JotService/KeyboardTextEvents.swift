@@ -44,10 +44,11 @@ final class KeyboardTextEvents: @unchecked Sendable {
     }
 
     @MainActor
-    func dispatch(validating: () async throws -> Void) async throws {
+    func dispatch(validating: () async throws -> Void, onPost: () -> Void = {}) async throws {
         for (down, up) in events {
             await Task.yield()
             try await validating()
+            onPost()
             down.post(tap: .cghidEventTap)
             up.post(tap: .cghidEventTap)
         }

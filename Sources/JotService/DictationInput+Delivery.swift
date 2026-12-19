@@ -26,6 +26,7 @@ extension DictationInput {
         let generation = targetGeneration
         let keepTarget = expected == nil && (isLiveTap || pendingLiveSubmit)
         var path = "accessibility"
+        var dispatchedWrite = false
         defer { if !keepTarget && targetGeneration == generation { clearTarget() } }
         do {
             try await validateTransaction(target, generation: generation)
@@ -42,6 +43,7 @@ extension DictationInput {
                writable.boolValue {
                 let result = AXUIElementSetAttributeValue(target.field, selectionAttribute, text as CFString)
                 accessibilityResult = result
+                dispatchedWrite = result == .success
                 // Electron may report AX success while ignoring the setter. Give its
                 // accessibility tree a turn, then inspect what actually changed.
                 try await Task.sleep(nanoseconds: 70_000_000)
@@ -54,6 +56,7 @@ extension DictationInput {
                 if !readback.allowsAccessibilityRetry(after: result) {
                     return delivery(target, path: path, outcome: "ambiguous_ax_write_no_retry", verified: false)
                 }
+                dispatchedWrite = false
             }
             path = "unicode_hid"
             // Use a fresh snapshot; do not overwrite a user's edit made while AX settled.
@@ -71,16 +74,16 @@ extension DictationInput {
                     return delivery(target, path: "accessibility", outcome: "ambiguous_ax_write_no_retry", verified: false)
                 }
             }
-            try await typeUnicode(text, into: target, generation: generation)
+            try await typeUnicode(text, into: target, generation: generation, onPost: { dispatchedWrite = true })
             // Electron editors such as VS Code take typed text in turns and update their Accessibility value after it, so
             // an early read can hold part of the text: a changed value is final only once two reads in a row agree.
-            // The text has been sent, so focus leaving now ends the read-back as unverified, never as not inserted.
+            // The text has been sent, so focus leaving or cancellation now ends the read-back as unverified, never as not inserted.
             // Nothing is sent again either way.
             let vsCodeTyping = expected == nil && NSRunningApplication(processIdentifier: target.pid)?.bundleIdentifier == "com.microsoft.VSCode"
             var readback = FieldInsertionReadback.unknown
             var previous: FieldInsertionSnapshot?
             for (index, delay) in Self.readbackDelays.enumerated() {
-                try await Task.sleep(for: delay)
+                do { try await Task.sleep(for: delay) } catch { break }
                 do { try await validateTransaction(target, generation: generation) } catch { break }
                 let after = await snapshot(target, forSuggestion: expected != nil)
                 let result = await compare(pasteBefore, after, inserted: text, requireValue: expected != nil, vsCodeTyping: vsCodeTyping)
@@ -94,6 +97,9 @@ extension DictationInput {
             return delivery(target, path: path, outcome: readback == .changed ? "changed_unverified_no_retry" : "dispatched_not_verified",
                             verified: false)
         } catch {
+            if dispatchedWrite, isCancellationOrTargetLoss(error) {
+                return delivery(target, path: path, outcome: "cancelled_after_write", verified: false)
+            }
             _ = delivery(target, path: path, outcome: "cancelled_or_failed", verified: false)
             throw error
         }
@@ -167,12 +173,18 @@ extension DictationInput {
         return InputError.targetChanged
     }
 
-    private func typeUnicode(_ text: String, into target: Target, generation: Int) async throws {
+    private func isCancellationOrTargetLoss(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if case InputError.targetChanged = error { return true }
+        return false
+    }
+
+    private func typeUnicode(_ text: String, into target: Target, generation: Int, onPost: () -> Void = {}) async throws {
         let marker = Self.pasteEventMarker
         let events = try await Task.detached(priority: .userInitiated) {
             try KeyboardTextEvents.make(text, marker: marker)
         }.value
-        try await events.dispatch { try await self.validateTransaction(target, generation: generation) }
+        try await events.dispatch(validating: { try await self.validateTransaction(target, generation: generation) }, onPost: onPost)
     }
 
     /// Replays a consumed Return / Command-Return into the captured field once live-tap tail delivery finishes.
