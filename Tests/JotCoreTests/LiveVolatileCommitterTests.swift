@@ -132,6 +132,30 @@ final class LiveVolatileCommitterTests: XCTestCase {
         XCTAssertEqual(committer.observeFinal(text: "Open chatbot now ok thanks."), "ok thanks.")
     }
 
+    func testVolatileMergeAndSplitInsideCommittedPrefixNeitherDropNorDuplicateWords() {
+        // Merge: "chat bot" -> "chatbot" inside committed words must not drop "ok".
+        var merged = LiveVolatileCommitter()
+        var mergedBuffer = LiveDictationBuffer()
+        _ = mergedBuffer.append(merged.observeVolatile(text: "Open chat bot now ok", rangeEnd: 1.0))
+        _ = mergedBuffer.append(merged.observeVolatile(text: "Open chat bot now ok", rangeEnd: 2.0))
+        XCTAssertEqual(mergedBuffer.fullText, "Open chat bot now")
+        _ = mergedBuffer.append(merged.observeVolatile(text: "Open chatbot now ok thanks", rangeEnd: 3.0))
+        _ = mergedBuffer.append(merged.observeVolatile(text: "Open chatbot now ok thanks again", rangeEnd: 4.0))
+        _ = mergedBuffer.append(merged.observeFinal(text: "Open chatbot now ok thanks again."))
+        XCTAssertEqual(mergedBuffer.fullText, "Open chat bot now ok thanks again.")
+
+        // Split: "chatbot" -> "chat bot" inside committed words must not repeat "now".
+        var split = LiveVolatileCommitter()
+        var splitBuffer = LiveDictationBuffer()
+        _ = splitBuffer.append(split.observeVolatile(text: "Open chatbot now ok", rangeEnd: 1.0))
+        _ = splitBuffer.append(split.observeVolatile(text: "Open chatbot now ok", rangeEnd: 2.0))
+        XCTAssertEqual(splitBuffer.fullText, "Open chatbot now")
+        _ = splitBuffer.append(split.observeVolatile(text: "Open chat bot now ok thanks", rangeEnd: 3.0))
+        _ = splitBuffer.append(split.observeVolatile(text: "Open chat bot now ok thanks again", rangeEnd: 4.0))
+        _ = splitBuffer.append(split.observeFinal(text: "Open chat bot now ok thanks again."))
+        XCTAssertEqual(splitBuffer.fullText, "Open chatbot now ok thanks again.")
+    }
+
     func testResetsCleanlyBetweenSequentialUtterances() {
         var committer = LiveVolatileCommitter()
         _ = committer.observeVolatile(text: "First sentence done", rangeEnd: 1.0)

@@ -189,6 +189,7 @@ final class AppleSpeechEngineTests: XCTestCase {
         let settings = JotSettings(defaults: UserDefaults(suiteName: "AppleSpeechEngineTests.\(UUID().uuidString)")!)
         let loudSlice = [Float](repeating: 0.2, count: AudioClock.samples(seconds: 0.2))
         let quietSlice = [Float](repeating: 0, count: AudioClock.samples(seconds: 0.2))
+        let leadingQuietPrefix = [Float](repeating: 0, count: AudioClock.samples(seconds: 1.2))
         let pipeline = SpeechPipeline(
             settings: settings,
             engine: engine,
@@ -198,23 +199,24 @@ final class AppleSpeechEngineTests: XCTestCase {
             }
         )
         let startedAt = Date()
-        // Onset pre-roll: a quiet 200 ms slice before speech onset is buffered and prepended when speech opens the stream (F3).
-        _ = try await pipeline.infer(AudioJob(sessionID: "live1", startedAt: startedAt, offset: 0.0, samples: quietSlice, ticket: UUID(), isFinal: false, keepsFillers: true, isLiveDictation: true))
+        // Real timeline shape: quiet audio accumulates before onset and flushes with isFinal: true on first loud drain.
+        // Only its trailing 250 ms should be kept as pre-roll and prepended when speech opens the stream (R2-F2).
+        _ = try await pipeline.infer(AudioJob(sessionID: "live1", startedAt: startedAt, offset: 0.0, samples: leadingQuietPrefix, ticket: UUID(), isFinal: true, keepsFillers: true, isLiveDictation: true))
         let activeBeforeSpeech = await engine.hasActiveStream
         XCTAssertFalse(activeBeforeSpeech)
-        _ = try await pipeline.infer(AudioJob(sessionID: "live1", startedAt: startedAt, offset: 0.2, samples: loudSlice, ticket: UUID(), isFinal: false, keepsFillers: true, isLiveDictation: true))
+        _ = try await pipeline.infer(AudioJob(sessionID: "live1", startedAt: startedAt, offset: 1.2, samples: loudSlice, ticket: UUID(), isFinal: false, keepsFillers: true, isLiveDictation: true))
         // A brief 200 ms breath must NOT close the live stream before explicit pause (`isFinal: true`).
-        _ = try await pipeline.infer(AudioJob(sessionID: "live1", startedAt: startedAt, offset: 0.4, samples: quietSlice, ticket: UUID(), isFinal: false, keepsFillers: true, isLiveDictation: true))
+        _ = try await pipeline.infer(AudioJob(sessionID: "live1", startedAt: startedAt, offset: 1.4, samples: quietSlice, ticket: UUID(), isFinal: false, keepsFillers: true, isLiveDictation: true))
         let stillActive = await engine.hasActiveStream
         XCTAssertTrue(stillActive, "Brief inter-word breath must not finalize an open live-tap stream")
         // Explicit silence pause (`isFinal: true`) closes the stream cleanly.
-        _ = try await pipeline.infer(AudioJob(sessionID: "live1", startedAt: startedAt, offset: 0.6, samples: quietSlice, ticket: UUID(), isFinal: true, keepsFillers: true, isLiveDictation: true))
+        _ = try await pipeline.infer(AudioJob(sessionID: "live1", startedAt: startedAt, offset: 1.6, samples: quietSlice, ticket: UUID(), isFinal: true, keepsFillers: true, isLiveDictation: true))
         let afterFinal = await engine.hasActiveStream
         XCTAssertFalse(afterFinal)
         let calls = await engine.calls
         XCTAssertEqual(calls.count, 3)
-        XCTAssertEqual(calls[0].offset, 0.0, accuracy: 1e-6, "Pre-roll slice must be prepended at offset 0.0 so onset is not clipped")
-        XCTAssertEqual(calls[0].sampleCount, quietSlice.count + loudSlice.count)
+        XCTAssertEqual(calls[0].offset, 0.95, accuracy: 1e-6, "Trailing 250 ms pre-roll must be prepended at offset 0.95")
+        XCTAssertEqual(calls[0].sampleCount, AudioClock.samples(seconds: 0.25) + loudSlice.count)
         XCTAssertTrue(calls.allSatisfy(\.volatile), "Live-tap dictation slices must request volatile fast results")
         XCTAssertEqual(calls.map(\.isFinal), [false, false, true])
     }

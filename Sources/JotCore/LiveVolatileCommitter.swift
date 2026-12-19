@@ -8,6 +8,8 @@ public struct LiveVolatileCommitter: Sendable, Equatable {
     private var currentRangeEnd: Double = -1
     private var currentWords: [String] = []
     private var committedWords: [String] = []
+    /// True when `committedWords` was carried over from an earlier finalized segment in a multi-segment stream.
+    private var committedFromCarryover = false
 
     /// Minimum advance in audio `rangeEnd` (seconds) required to treat an emission as a new decode window
     /// rather than another token update within the same window.
@@ -21,10 +23,12 @@ public struct LiveVolatileCommitter: Sendable, Equatable {
         currentRangeEnd = -1
         currentWords.removeAll(keepingCapacity: true)
         committedWords.removeAll(keepingCapacity: true)
+        committedFromCarryover = false
     }
 
     /// Feeds one volatile hypothesis and returns any newly stabilized words ready to insert, or an empty string.
-    /// Holds back the trailing token of the shorter window (so partial word fragments never commit) and any
+    /// Aligns both windows against the committed prefix by normalized tail-anchor matching (tolerating merges/splits),
+    /// holds back the trailing token of the shorter window (preventing partial word fragments), and holds back any
     /// trailing suffix that starts a multi-word symbol or vocabulary phrase in `holdBackPrefixes`.
     public mutating func observeVolatile(
         text: String,
@@ -42,39 +46,44 @@ public struct LiveVolatileCommitter: Sendable, Equatable {
             currentWords = words
         }
         guard previousRangeEnd >= 0 else { return "" }
-        // Hold back the final token of the shorter window so a partial fragment at the decode edge never commits.
-        let limit = min(previousWords.count, currentWords.count) - 1
-        guard limit > committedWords.count else { return "" }
 
-        var agreed = committedWords.count
-        while agreed < limit && previousWords[agreed] == currentWords[agreed] {
-            agreed += 1
+        let prevStart = Self.spliceIndex(committed: committedWords, final: previousWords, requireAnchor: committedFromCarryover)
+        let curStart = Self.spliceIndex(committed: committedWords, final: currentWords, requireAnchor: committedFromCarryover)
+        let prevRemaining = previousWords.count - prevStart
+        let curRemaining = currentWords.count - curStart
+        // Hold back the final token of the shorter window so a partial fragment at the decode edge never commits.
+        let maxNew = min(prevRemaining, curRemaining) - 1
+        guard maxNew > 0 else { return "" }
+
+        var agreedNew = 0
+        while agreedNew < maxNew && previousWords[prevStart + agreedNew] == currentWords[curStart + agreedNew] {
+            agreedNew += 1
         }
-        guard agreed > committedWords.count else { return "" }
+        guard agreedNew > 0 else { return "" }
 
         if !holdBackPrefixes.isEmpty {
             let maxPrefixLen = holdBackPrefixes.map(\.count).max() ?? 0
-            while agreed > committedWords.count {
+            while agreedNew > 0 {
                 var matchedPrefixLength = 0
-                let available = agreed - committedWords.count
-                for length in stride(from: min(maxPrefixLen, available), through: 1, by: -1) {
-                    let suffix = (agreed - length..<agreed).map { Self.normalize(currentWords[$0]) }
+                for length in stride(from: min(maxPrefixLen, agreedNew), through: 1, by: -1) {
+                    let suffix = (curStart + agreedNew - length..<curStart + agreedNew).map { Self.normalize(currentWords[$0]) }
                     if holdBackPrefixes.contains(suffix) {
                         matchedPrefixLength = length
                         break
                     }
                 }
                 if matchedPrefixLength > 0 {
-                    agreed -= matchedPrefixLength
+                    agreedNew -= matchedPrefixLength
                 } else {
                     break
                 }
             }
         }
-        guard agreed > committedWords.count else { return "" }
+        guard agreedNew > 0 else { return "" }
 
-        let delta = Array(currentWords[committedWords.count..<agreed])
+        let delta = Array(currentWords[curStart..<(curStart + agreedNew)])
         committedWords.append(contentsOf: delta)
+        committedFromCarryover = false
         return delta.joined(separator: " ")
     }
 
@@ -83,14 +92,17 @@ public struct LiveVolatileCommitter: Sendable, Equatable {
     /// retains the extra committed words as the starting prefix for the next segment so they are never duplicated.
     public mutating func observeFinal(text: String) -> String {
         let finalWords = Self.tokenize(text)
-        if committedWords.count > finalWords.count,
-           let consumed = Self.prefixConsumed(final: finalWords, of: committedWords) {
+        if committedWords.count > finalWords.count {
+            let consumed = Self.prefixConsumed(final: finalWords, of: committedWords) ?? finalWords.count
             let carryover = Array(committedWords[consumed...])
             reset()
-            committedWords = carryover
+            if !carryover.isEmpty {
+                committedWords = carryover
+                committedFromCarryover = true
+            }
             return ""
         }
-        let startIndex = Self.spliceIndex(committed: committedWords, final: finalWords)
+        let startIndex = Self.spliceIndex(committed: committedWords, final: finalWords, requireAnchor: committedFromCarryover)
         reset()
         guard startIndex < finalWords.count else { return "" }
         return finalWords[startIndex...].joined(separator: " ")
@@ -137,7 +149,7 @@ public struct LiveVolatileCommitter: Sendable, Equatable {
 
     /// Finds the index in `final` right after the already-committed prefix, tolerating minor punctuation/casing
     /// changes or word splits/merges via normalized tail-anchor matching.
-    private static func spliceIndex(committed: [String], final: [String]) -> Int {
+    private static func spliceIndex(committed: [String], final: [String], requireAnchor: Bool = false) -> Int {
         let n = committed.count
         guard n > 0 else { return 0 }
         guard !final.isEmpty else { return 0 }
@@ -167,6 +179,6 @@ public struct LiveVolatileCommitter: Sendable, Equatable {
             let candidate = n + delta
             if matchesTail(length: 1, endingAt: candidate) { return candidate }
         }
-        return min(n, final.count)
+        return requireAnchor ? 0 : min(n, final.count)
     }
 }

@@ -254,6 +254,7 @@ public actor SpeechPipeline {
     private var activeEngine: (any RecognitionEngine)? { fixedEngine ?? managedEngine }
     /// Pre-roll slice retained before a live-tap speech onset so the first 100 ms of speech is not clipped if VAD misses it.
     private var livePreRoll: (offset: Double, samples: [Float])?
+    private static let livePreRollMaxSamples = AudioClock.samples(seconds: 0.25)
     /// True when the currently loaded recognition engine supports fast streaming (e.g. Apple Speech).
     public nonisolated var isStreamingEngineLoaded: Bool { streamingEngineLoadedLock.withLock { $0 } }
     /// Earliest session-clock time that may still have unfinalized words inside an open `StreamingRecognitionEngine`.
@@ -317,6 +318,7 @@ public actor SpeechPipeline {
         } else {
             let desired = SpeechEngineCatalog.resolvedChoice(for: settings)
             if managedEngine == nil || loadedEngineChoice != desired {
+                streamingEngineLoadedLock.withLock { $0 = false }
                 if let previous = managedEngine { await previous.unload() }
                 let created = try SpeechEngineCatalog.makeEngine(for: desired)
                 managedEngine = created
@@ -580,8 +582,11 @@ public actor SpeechPipeline {
         probabilities = probabilities.filter { $0.key >= keepFrom }
         let hadActiveStream = await engine.hasActiveStream
         guard heardSpeech || hadActiveStream else {
-            if job.isLiveDictation && !job.isFinal && !job.samples.isEmpty {
-                livePreRoll = (offset: job.offset, samples: job.samples)
+            if job.isLiveDictation && !job.samples.isEmpty {
+                let take = min(job.samples.count, Self.livePreRollMaxSamples)
+                let tailStart = job.samples.count - take
+                let tailOffset = job.offset + AudioClock.seconds(samples: tailStart)
+                livePreRoll = (offset: tailOffset, samples: Array(job.samples[tailStart...]))
             } else {
                 livePreRoll = nil
             }

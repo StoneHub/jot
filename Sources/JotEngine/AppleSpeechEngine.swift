@@ -265,7 +265,7 @@ public actor AppleSpeechEngine: StreamingRecognitionEngine {
                 let fallbackStart = result.range.start.seconds
                 let fallbackEnd = result.range.end.seconds
                 let sessionStart = originOffset + (fallbackStart.isFinite ? max(0, fallbackStart) : 0)
-                let sessionEnd = originOffset + (fallbackEnd.isFinite ? max(0, fallbackEnd) : 0)
+                let sessionEnd = fallbackEnd.isFinite ? originOffset + max(0, fallbackEnd) : originOffset + 0.01
                 if result.isFinal {
                     var batch: [SpeechTimingRuns.Run] = []
                     for run in result.text.runs {
