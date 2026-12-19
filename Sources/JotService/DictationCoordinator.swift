@@ -173,14 +173,17 @@ public final class DictationCoordinator {
                 guard !delta.isEmpty else { continue }
                 do {
                     let delivery = try await self.deliver(self.input, delta)
-                    guard !Task.isCancelled, self.ticket == runTicket else { break }
+                    guard self.ticket == runTicket else { break }
                     self.liveBuffer = candidate
                     if !delivery.verified { self.liveAllVerified = false }
                     self.library.countUsage([.delivery(verified: delivery.verified, path: delivery.path)])
+                    if Task.isCancelled { break }
                 } catch {
-                    if self.ticket == runTicket, self.isActive, self.isLiveMode {
+                    if self.ticket == runTicket {
                         self.liveQueue.insert(nextChunk, at: 0)
-                        self.endLiveQuietly()
+                        if self.isActive && self.isLiveMode {
+                            self.endLiveQuietly()
+                        }
                     }
                     break
                 }
@@ -280,11 +283,13 @@ public final class DictationCoordinator {
     /// silently so nothing is lost from dictation history or Review saved dictation.
     func endLiveQuietly() {
         speakerMute.end(); highlight.hide()
-        liveDeliveryTask?.cancel(); liveDeliveryTask = nil
+        let inFlightDelivery = liveDeliveryTask
+        inFlightDelivery?.cancel()
         input.discardTarget()
         liveEnded()
         guard isActive, recovery.currentAttempt != nil else {
             if !isPending {
+                liveDeliveryTask = nil
                 liveQueue.removeAll()
                 isLiveMode = false
             }
@@ -296,6 +301,7 @@ public final class DictationCoordinator {
         isPending = true
         let endedAt = timeline.sessionStarted.addingTimeInterval(timeline.ambientOffset)
         guard let attempt = recovery.beginRecognizing(endedAt: endedAt) else {
+            liveDeliveryTask = nil
             liveQueue.removeAll()
             isLiveMode = false
             isPending = false
@@ -309,7 +315,8 @@ public final class DictationCoordinator {
         recoveryTask = Task { [weak self] in
             defer { withExtendedLifetime(owner) {} }
             await self?.finishQuietLiveAttempt(id: attempt.id, ticket: runTicket,
-                                               throughOffset: self?.attemptEndOffset ?? 0)
+                                               throughOffset: self?.attemptEndOffset ?? 0,
+                                               inFlightDelivery: inFlightDelivery)
         }
     }
 
@@ -397,9 +404,11 @@ public final class DictationCoordinator {
         }
     }
 
-    private func finishQuietLiveAttempt(id: String, ticket runTicket: UUID, throughOffset: Double) async {
+    private func finishQuietLiveAttempt(id: String, ticket runTicket: UUID, throughOffset: Double,
+                                        inFlightDelivery: Task<Void, Never>?) async {
         defer {
             if ticket == runTicket {
+                liveDeliveryTask = nil
                 isLiveMode = false
                 isPending = false
                 attemptEndOffset = nil
@@ -408,6 +417,7 @@ public final class DictationCoordinator {
                 recoveryTask = nil
             }
         }
+        if let inFlightDelivery { await inFlightDelivery.value }
         guard let started = recovery.currentAttempt, started.id == id else { return }
         let stalled = !(await transcriber.waitUntilProcessed(sessionID: started.sessionID, through: throughOffset))
         if stalled { recovery.markStalledGap() }
@@ -430,16 +440,14 @@ public final class DictationCoordinator {
         attempt.text = fullText
         attempt.hasGap = recovery.attemptHadGap
         attempt.updatedAt = now()
-        if undelivered.isEmpty {
-            attempt.state = .ready
-            if (try? await recovery.persistTransition(attempt)) == true {
-                await recovery.appendDictationHistoryRow(for: attempt)
+        attempt.state = .ready
+        if (try? await recovery.persistTransition(attempt)) == true {
+            await recovery.appendDictationHistoryRow(for: attempt)
+            if undelivered.isEmpty {
                 _ = await recovery.persistDeliverySuccess(attempt, verified: liveAllVerified)
                 setRecoveryNotice(liveAllVerified ? "Dictation inserted." : "Dictation was saved; check the field before retrying.")
-            }
-        } else {
-            attempt.state = .deliveryFailed
-            if (try? await recovery.persistTransition(attempt)) == true {
+            } else {
+                _ = await recovery.persistDeliveryFailure(attempt)
                 setRecoveryNotice("Trailing dictation was saved. Choose Review saved dictation to copy it.")
             }
         }

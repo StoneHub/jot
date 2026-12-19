@@ -77,16 +77,29 @@ extension RecoveryFlowChecks {
         let probe = Probe()
         probe.deliveryFails = false
         var submittedKeys: [(UInt16, ShortcutModifiers)] = []
+        var suspendNextDelivery = false
+        var deliveryEntered: CheckedContinuation<Void, Never>?
+        var resumeSuspendedDelivery: CheckedContinuation<DictationInput.DeliveryResult, Error>?
         let service = SpeechService(dependencies: .init(
             infer: { _, job, _ in
                 let token = job.samples.first.map { Int($0) } ?? 0
-                let phrase = token == 1 ? "First chunk." : token == 2 ? "Tail chunk." : "After click."
+                let phrase = token == 1 ? "First chunk." : token == 2 ? "Tail chunk." : token == 4 ? "Mid-flight chunk." : "After click."
                 let row = Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
                     startSeconds: job.offset, endSeconds: job.offset + AudioClock.seconds(samples: job.samples.count),
                     text: phrase, mode: "ambient")
                 return SpeechOutput(transcripts: [row], text: row.text, processingSeconds: 0.001)
             },
-            deliver: { _, text in try probe.deliver(text) },
+            deliver: { _, text in
+                if suspendNextDelivery {
+                    suspendNextDelivery = false
+                    return try await withCheckedThrowingContinuation { continuation in
+                        resumeSuspendedDelivery = continuation
+                        deliveryEntered?.resume()
+                        deliveryEntered = nil
+                    }
+                }
+                return try probe.deliver(text)
+            },
             submitKey: { _, keyCode, modifiers in submittedKeys.append((keyCode, modifiers)) },
             now: { probe.now },
             cleanup: { _, _, _ in preconditionFailure("Live tap dictation should not invoke LLM prose cleanup") },
@@ -150,7 +163,32 @@ extension RecoveryFlowChecks {
                      "Quiet stop should retain un-inserted trailing speech for review, got \(String(describing: service.dictation.currentAttempt))")
         precondition(!service.dictation.isActive && !service.dictation.isPending && !service.dictation.isLiveMode,
                      "Live dictation should be inactive after quiet stop")
-        print("PASS: live tap dictation streams chunks, handles silent Return cleanly, flushes tail and replays Return without duplicates, and ends quietly on Send/focus change while retaining trailing speech.")
+
+        // 4. Calling endLiveQuietly() while a chunk delivery is suspended must retain the aborted chunk in Review saved dictation (R2-F1).
+        probe.delivered.removeAll()
+        submittedKeys.removeAll()
+        suspendNextDelivery = true
+        service.dictation.begin()
+        service.dictation.latch(eligibleAfter: 0)
+        let enteredDelivery = Task { @MainActor in
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                if resumeSuspendedDelivery != nil { c.resume() } else { deliveryEntered = c }
+            }
+        }
+        probe.now += 1.5
+        service.ingestRecoveryVerification(samples: Array(repeating: Float(4), count: 24_000), at: probe.now)
+        await enteredDelivery.value
+        service.dictation.endLiveQuietly()
+        resumeSuspendedDelivery?.resume(throwing: DictationInput.InputError.targetChanged)
+        resumeSuspendedDelivery = nil
+        await service.waitForRecoveryVerification()
+        precondition(probe.delivered.isEmpty, "Aborted chunk must not count as delivered")
+        precondition(service.dictation.currentAttempt?.text == "Mid-flight chunk."
+                     && service.dictation.currentAttempt?.state == .deliveryFailed,
+                     "Aborted mid-flight chunk must be retained for review, got \(String(describing: service.dictation.currentAttempt))")
+        precondition(!service.dictation.isActive && !service.dictation.isPending && !service.dictation.isLiveMode && !service.dictation.isBusy,
+                     "Live dictation must settle cleanly after mid-flight quiet stop")
+        print("PASS: live tap dictation streams chunks, handles silent Return cleanly, flushes tail and replays Return without duplicates, and retains trailing or mid-flight speech on quiet stop.")
     }
 
     /// A silence-bounded block recognized as only "Mm-hmm." while listening is not saved and is recorded as filler only. The same words are kept as the first chunk of continuing speech and when held as a dictation, and a block with any other word is kept. The setting turns the filter off.
