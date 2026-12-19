@@ -202,6 +202,7 @@ struct RecoveryFlowChecks {
         try await checkDictationTimings(directory: directory)
         try await checkFillerOnlyBlocksAreNotSaved(directory: directory)
         try await checkSingleWordDictation(directory: directory)
+        try await checkLiveTapDictation(directory: directory)
         try await checkLiveFollowsEdits(directory: directory)
         try await checkHeldWindows(directory: directory)
         try await checkInterruptedHold(directory: directory)

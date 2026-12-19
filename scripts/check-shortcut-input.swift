@@ -39,10 +39,25 @@ enum ShortcutInputChecks {
         precondition(mic.decideForTesting(.keyDown, keyCode: micCode, modifiers: [.fn], at: 3) ==
             .init(consume: true, actions: [.start]), "The mic key starts without counting as typing, and macOS never sees it")
         precondition(mic.decideForTesting(.keyUp, keyCode: micCode, modifiers: [.fn], at: 3.04) ==
-            .init(consume: true, actions: []), "A tapped mic key keeps capturing")
+            .init(consume: true, actions: [.latch]), "A tapped mic key latches into live dictation")
         precondition(mic.decideForTesting(.keyDown, keyCode: micCode, modifiers: [.fn], at: 8) ==
             .init(consume: true, actions: [.stop(8)]), "The next mic press stops without dropping the captured field")
         _ = mic.decideForTesting(.keyUp, keyCode: micCode, modifiers: [.fn], at: 8.04)
+        // Latched tap + Return consumes Return without emitting .typed so the field stays captured for tail flush + submit.
+        _ = mic.decideForTesting(.keyDown, keyCode: micCode, modifiers: [.fn], at: 8.1)
+        _ = mic.decideForTesting(.keyUp, keyCode: micCode, modifiers: [.fn], at: 8.15)
+        precondition(mic.decideForTesting(.keyDown, keyCode: 36, modifiers: [], at: 8.3) ==
+            .init(consume: true, actions: [.submit(keyCode: 36, modifiers: [], at: 8.3)]),
+            "Return while latched must submit without emitting .typed")
+        precondition(mic.decideForTesting(.keyUp, keyCode: 36, modifiers: [], at: 8.34) ==
+            .init(consume: true, actions: []), "Return keyUp must also be consumed")
+        // Latched tap + Escape consumes Escape and ends live mode without submitting.
+        _ = mic.decideForTesting(.keyDown, keyCode: micCode, modifiers: [.fn], at: 8.36)
+        _ = mic.decideForTesting(.keyUp, keyCode: micCode, modifiers: [.fn], at: 8.4)
+        precondition(mic.decideForTesting(.keyDown, keyCode: 53, modifiers: [], at: 8.44) ==
+            .init(consume: true, actions: [.endLive]), "Escape while latched must end live dictation cleanly")
+        precondition(mic.decideForTesting(.keyUp, keyCode: 53, modifiers: [], at: 8.46) ==
+            .init(consume: true, actions: []), "Escape keyUp must also be consumed")
         precondition(mic.decideForTesting(.keyDown, keyCode: micCode, modifiers: [.fn], at: 8.5).actions == [.start])
         _ = mic.decideForTesting(.keyUp, keyCode: micCode, modifiers: [.fn], at: 8.55)
         precondition(mic.decideForTesting(.keyDown, keyCode: micCode, modifiers: [.fn], at: 8.7) ==
@@ -87,6 +102,10 @@ enum ShortcutInputChecks {
         precondition(ticket.accepts(generation: 7, frontmostPID: 123))
         precondition(!ticket.accepts(generation: 8, frontmostPID: 123), "Cancelled press must reject its late AX result")
         precondition(!ticket.accepts(generation: 7, frontmostPID: 456), "Focus moved to another app")
+        precondition(ticket.accepts(generation: 7, frontmostPID: 123, targetPID: 999, isNonActivating: true),
+            "Non-activating floating panel target must be accepted while frontmost app stays unchanged")
+        precondition(!ticket.accepts(generation: 7, frontmostPID: 456, targetPID: 999, isNonActivating: true),
+            "Non-activating panel target must reject when frontmost app changed mid-acquisition")
         print("PASS: shortcut tap ordering, Fn pass-through, chord consumption and repeat, mic key tap and macOS hand-back, Fix typos key, disabled state and stale target gates.")
     }
 }

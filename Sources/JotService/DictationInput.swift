@@ -37,6 +37,9 @@ public final class DictationInput {
 
     var onError: ((Error) -> Void)?
     var onDiscardTap: (() -> Void)?
+    var onLatch: (() -> Void)?
+    var onSubmit: ((UInt16, ShortcutModifiers, TimeInterval) -> Void)?
+    var onEndLiveQuietly: (() -> Void)?
     public struct DeliveryResult: Codable, Sendable {
         public let verified: Bool
         public let path: String
@@ -141,6 +144,10 @@ public final class DictationInput {
     }
 
     private var recording = false
+    /// True while a tapped mic key is streaming live dictation into the captured field.
+    private(set) var isLiveTap = false
+    /// True while a Return-ended live dictation is flushing its tail before replaying the submit key.
+    private(set) var pendingLiveSubmit = false
     /// A tapped mic key keeps capture running in the tap until its next press. When capture ends on main's side rather
     /// than by a tap decision, that press must start a new one rather than stop nothing. Tap decisions never call this:
     /// the tap has already moved on and may be holding a newer press.
@@ -150,7 +157,7 @@ public final class DictationInput {
     /// Stays true through focus-error completion until the physical gesture ends.
     private var gestureAccepted = false
     private(set) var targetGeneration = 0
-    private(set) var targetAcquisition: Task<AccessibilityElement, Error>? {
+    private(set) var targetAcquisition: Task<AcquiredTarget, Error>? {
         didSet { if (oldValue != nil) != (targetAcquisition != nil) { refreshShortcutState() } }
     }
     /// Last hint search, by field and exact reported value, so the card's 250 ms re-reads stay cheap.
@@ -159,6 +166,14 @@ public final class DictationInput {
     struct Target {
         let pid: pid_t
         let field: AXUIElement
+        /// True when the field lives in a non-activating floating panel whose app is not `frontmostApplication`.
+        let isNonActivating: Bool
+
+        init(pid: pid_t, field: AXUIElement, isNonActivating: Bool = false) {
+            self.pid = pid
+            self.field = field
+            self.isNonActivating = isNonActivating
+        }
     }
 
     init(onStart: @escaping () -> Void, onStop: @escaping (TimeInterval) -> Void) {
@@ -225,7 +240,7 @@ public final class DictationInput {
             MainActor.assumeIsolated { self?.eventTap.endScreenshot() }
         }
         mouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
-            MainActor.assumeIsolated { self?.invalidatePendingTarget(); self?.onFieldActivity?() }
+            MainActor.assumeIsolated { self?.handleGlobalMouseDown() }
         }
         if let front = NSWorkspace.shared.frontmostApplication {
             let pid = front.processIdentifier
@@ -247,6 +262,8 @@ public final class DictationInput {
         mouseDownMonitor = nil
         onSuggestionDismiss?(.serviceStopped)
         gestureAccepted = false
+        isLiveTap = false
+        pendingLiveSubmit = false
         clearTarget()
         if recording { recording = false; onStop(ProcessInfo.processInfo.systemUptime) }
     }
@@ -255,8 +272,26 @@ public final class DictationInput {
     func captureTarget() throws {
         clearTarget()
         guard Self.accessibilityGranted else { throw InputError.accessibilityRequired }
-        guard let app = NSWorkspace.shared.frontmostApplication,
-              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let frontmostPID = frontmost?.processIdentifier
+        if let (sysPID, sysField) = Self.systemWideFocusedField(timeout: 0.005), sysPID != ownPID {
+            AXUIElementSetMessagingTimeout(sysField, 0.005)
+            do {
+                try Self.validateEditable(sysField)
+                let application = AXUIElementCreateApplication(sysPID)
+                AXUIElementSetMessagingTimeout(application, 0.005)
+                target = Target(pid: sysPID, field: sysField, isNonActivating: sysPID != frontmostPID)
+                lastTargetLoss = nil
+                observeFocus(application, pid: sysPID)
+                return
+            } catch InputError.secureField {
+                throw InputError.secureField
+            } catch InputError.noTextField {
+                // Fall back to the frontmost application.
+            }
+        }
+        guard let app = frontmost, app.processIdentifier != ownPID else {
             throw InputError.noTextField(app: "no other app in front", role: "none")
         }
         let application = AXUIElementCreateApplication(app.processIdentifier)
@@ -281,7 +316,8 @@ public final class DictationInput {
     /// Screen rectangle of the captured field in AppKit coordinates, or nil when the app is not in front or does not report one.
     /// A busy target app must not be allowed to block the read for long.
     func targetFrame(timeout: Float = 0.005) -> CGRect? {
-        guard let target, NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
+        guard let target,
+              target.isNonActivating || NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
               let primary = NSScreen.screens.first else { return nil }
         // Captured identities always retain a short timeout, including insertion.
         AXUIElementSetMessagingTimeout(target.field, timeout)
@@ -295,6 +331,8 @@ public final class DictationInput {
     func discardTarget() {
         if recording { releaseMicLatch() }
         recording = false
+        isLiveTap = false
+        pendingLiveSubmit = false
         clearTarget()
     }
 
@@ -356,6 +394,8 @@ public final class DictationInput {
                 if shortcut.keyCode == nil { fnPresses += 1 }
                 if let reason = startBlocker() {
                     gestureAccepted = false
+                    isLiveTap = false
+                    pendingLiveSubmit = false
                     releaseMicLatch()
                     busyPresses += 1
                     report(InputError.pressIgnored(shortcut: shortcut.displayName, reason: reason))
@@ -363,19 +403,46 @@ public final class DictationInput {
                 }
                 gestureAccepted = true
                 recording = true
+                isLiveTap = false
+                pendingLiveSubmit = false
                 acceptedPresses += 1
                 lastShortcutError = nil
                 beginShortcutTargetAcquisition()
                 onStart()
+            case .latch:
+                if recording {
+                    isLiveTap = true
+                    onLatch?()
+                }
             case .stop(let timestamp):
                 if recording {
                     recording = false
+                    isLiveTap = false
                     onStop(timestamp)
+                }
+                gestureAccepted = false
+            case .submit(let keyCode, let modifiers, let timestamp):
+                if recording {
+                    recording = false
+                    isLiveTap = false
+                    pendingLiveSubmit = true
+                    onSubmit?(keyCode, modifiers, timestamp)
+                }
+                gestureAccepted = false
+            case .endLive:
+                if recording {
+                    recording = false
+                    isLiveTap = false
+                    pendingLiveSubmit = false
+                    clearTarget()
+                    onEndLiveQuietly?()
                 }
                 gestureAccepted = false
             case .discardTap, .doubleTap:
                 let acceptedTap = gestureAccepted
                 gestureAccepted = false
+                isLiveTap = false
+                pendingLiveSubmit = false
                 if acceptedTap {
                     recording = false
                     discardedTaps += 1
@@ -386,12 +453,22 @@ public final class DictationInput {
                     if suggestionAllowed() { scheduleSuggestionRequest() } else { onSuggestionRefused?() }
                 }
             case .cancel:
+                isLiveTap = false
+                pendingLiveSubmit = false
                 if recording { cancel(InputError.shortcutCancelled) }
                 gestureAccepted = false
             case .tapDisabled:
                 onSuggestionDismiss?(.serviceStopped)
                 // A released dictation keeps its target until insertion; only an active hold is cut short.
-                if recording { cancel(InputError.shortcutCancelled) }
+                if recording && isLiveTap {
+                    isLiveTap = false
+                    pendingLiveSubmit = false
+                    recording = false
+                    clearTarget()
+                    onEndLiveQuietly?()
+                } else if recording {
+                    cancel(InputError.shortcutCancelled)
+                }
                 gestureAccepted = false
             }
         }
@@ -406,36 +483,46 @@ public final class DictationInput {
             report(InputError.accessibilityRequired)
             return
         }
-        guard let app = NSWorkspace.shared.frontmostApplication,
-              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
-            targetCaptureFailures += 1
-            report(InputError.noTextField(app: "no other app in front", role: "none"))
-            return
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let frontmostPID: pid_t? = frontmost.flatMap { $0.processIdentifier == ownPID ? nil : $0.processIdentifier }
+        let frontmostName = frontmost.flatMap { $0.processIdentifier == ownPID ? nil : ($0.bundleIdentifier ?? $0.localizedName ?? "unknown app") }
+            ?? "no other app in front"
+        let ticket = ShortcutTargetTicket(generation: generation, pid: frontmost?.processIdentifier)
+        if let frontmostPID {
+            let application = AXUIElementCreateApplication(frontmostPID)
+            // Registration and final identity validation run on main; the detached
+            // acquisition has its own application reference with a longer budget.
+            AXUIElementSetMessagingTimeout(application, 0.005)
+            observeFocus(application, pid: frontmostPID)
         }
-        let pid = app.processIdentifier
-        let ticket = ShortcutTargetTicket(generation: generation, pid: pid)
-        let application = AXUIElementCreateApplication(pid)
-        // Registration and final identity validation run on main; the detached
-        // acquisition has its own application reference with a longer budget.
-        AXUIElementSetMessagingTimeout(application, 0.005)
-        observeFocus(application, pid: pid)
-        let acquisition = ShortcutTargetAcquisition(pid: pid,
-            appName: app.bundleIdentifier ?? app.localizedName ?? "unknown app")
+        let acquisition = ShortcutTargetAcquisition(frontmostPID: frontmostPID, frontmostAppName: frontmostName, ownPID: ownPID)
         let acquisitionTask = Task.detached(priority: .userInitiated) {
             try await acquisition.acquire()
         }
         targetAcquisition = acquisitionTask
         Task { [weak self] in
             let result = await acquisitionTask.result
-            guard let self, ticket.accepts(generation: self.targetGeneration,
-                frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier) else { return }
+            guard let self, self.targetGeneration == ticket.generation else { return }
             // The acquisition stays pending until the field is confirmed, so a quick release waits for it in `insert`
             // and a click or key press meanwhile still invalidates the press.
             do {
-                let candidate = Target(pid: pid, field: try result.get().value)
+                let acquired = try result.get()
+                guard ticket.accepts(generation: self.targetGeneration,
+                                     frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                     targetPID: acquired.pid,
+                                     isNonActivating: acquired.isNonActivating) else { return }
+                let candidate = Target(pid: acquired.pid, field: acquired.field.value, isNonActivating: acquired.isNonActivating)
+                if acquired.isNonActivating {
+                    let panelApp = AXUIElementCreateApplication(acquired.pid)
+                    AXUIElementSetMessagingTimeout(panelApp, 0.005)
+                    self.observeFocus(panelApp, pid: acquired.pid)
+                }
                 try await self.confirmCurrent(candidate, generation: ticket.generation)
                 guard ticket.accepts(generation: self.targetGeneration,
-                    frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier) else { return }
+                                     frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                     targetPID: acquired.pid,
+                                     isNonActivating: acquired.isNonActivating) else { return }
                 self.targetAcquisition = nil
                 self.target = candidate
                 self.lastTargetLoss = nil
@@ -444,6 +531,16 @@ public final class DictationInput {
                 guard self.targetGeneration == ticket.generation else { return }
                 self.targetAcquisition = nil
                 self.targetCaptureFailures += 1
+                if self.recording && self.isLiveTap {
+                    self.releaseMicLatch()
+                    self.isLiveTap = false
+                    self.pendingLiveSubmit = false
+                    self.recording = false
+                    self.gestureAccepted = false
+                    self.clearTarget()
+                    self.onEndLiveQuietly?()
+                    self.refreshShortcutState()
+                }
                 self.report(error)
             }
         }
@@ -496,9 +593,31 @@ public final class DictationInput {
     /// recheck left over from an earlier field never stands in for the current one's.
     private var focusRecheck: (generation: Int, task: Task<Void, Never>)?
 
+    private func handleGlobalMouseDown() {
+        if recording && isLiveTap {
+            endLiveTapQuietly()
+            onFieldActivity?()
+            return
+        }
+        invalidatePendingTarget()
+        onFieldActivity?()
+    }
+
+    private func endLiveTapQuietly() {
+        releaseMicLatch()
+        recording = false
+        isLiveTap = false
+        pendingLiveSubmit = false
+        gestureAccepted = false
+        clearTarget()
+        onEndLiveQuietly?()
+        refreshShortcutState()
+    }
+
     private func targetLost(_ error: Error) {
         if typoFixOwnsTarget { onTypoFixInterrupted?() }
         else if eventTap.suggestionState != .idle { onSuggestionDismiss?(.focusChanged) }
+        else if recording && isLiveTap { endLiveTapQuietly() }
         else {
             if recording { releaseMicLatch() }
             cancel(error)
@@ -512,6 +631,10 @@ public final class DictationInput {
 
     private func invalidatePendingTarget() {
         guard targetAcquisition != nil else { return }
+        if recording && isLiveTap {
+            endLiveTapQuietly()
+            return
+        }
         clearTarget()
         targetCaptureFailures += 1
         report(InputError.targetChanged)
@@ -524,21 +647,38 @@ public final class DictationInput {
     /// Where focus is now, against the captured field. Each read has a 5 ms timeout, so a hung app never stalls Jot;
     /// a timeout is reported as `.noAnswer`, not as focus moving. Throws when the field stopped being one Jot may write into.
     func focusCheck(_ target: Target) throws -> FocusCheck {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid else {
-            focusFinding = "another app came to the front"
-            return .moved
-        }
-        let application = AXUIElementCreateApplication(target.pid)
-        AXUIElementSetMessagingTimeout(application, 0.005)
         let current: AXUIElement
-        switch Self.focusRead(application) {
-        case .noAnswer:
-            focusFinding = "the app did not answer focus reads"
-            return .noAnswer
-        case .nothing:
-            focusFinding = "nothing had focus"
-            return .moved
-        case .element(let element): current = element
+        if target.isNonActivating {
+            switch Self.systemWideFocusRead(timeout: 0.005) {
+            case .noAnswer:
+                focusFinding = "the app did not answer focus reads"
+                return .noAnswer
+            case .nothing:
+                focusFinding = "nothing had focus"
+                return .moved
+            case .element(let element): current = element
+            }
+        } else {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid else {
+                focusFinding = "another app came to the front"
+                return .moved
+            }
+            if let (sysPID, sysField) = Self.systemWideFocusedField(timeout: 0.005),
+               sysPID != target.pid, !CFEqual(sysField, target.field) {
+                focusFinding = "focus moved to another app's panel"
+                return .moved
+            }
+            let application = AXUIElementCreateApplication(target.pid)
+            AXUIElementSetMessagingTimeout(application, 0.005)
+            switch Self.focusRead(application) {
+            case .noAnswer:
+                focusFinding = "the app did not answer focus reads"
+                return .noAnswer
+            case .nothing:
+                focusFinding = "nothing had focus"
+                return .moved
+            case .element(let element): current = element
+            }
         }
         guard CFEqual(current, target.field) else {
             focusFinding = "focus moved to another element"
@@ -575,7 +715,21 @@ public final class DictationInput {
         }
     }
 
+    private func removeFocusObserver() {
+        if let focusObserver {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(focusObserver), .commonModes)
+            if let observedApplication {
+                for notification in [kAXFocusedUIElementChangedNotification, kAXFocusedWindowChangedNotification] {
+                    _ = AXObserverRemoveNotification(focusObserver, observedApplication, notification as CFString)
+                }
+            }
+        }
+        focusObserver = nil
+        observedApplication = nil
+    }
+
     private func observeFocus(_ application: AXUIElement, pid: pid_t) {
+        removeFocusObserver()
         var observer: AXObserver?
         guard AXObserverCreate(pid, { _, _, _, context in
             guard let context else { return }
@@ -595,16 +749,7 @@ public final class DictationInput {
         targetGeneration += 1
         targetAcquisition?.cancel()
         targetAcquisition = nil
-        if let focusObserver {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(focusObserver), .commonModes)
-            if let observedApplication {
-                for notification in [kAXFocusedUIElementChangedNotification, kAXFocusedWindowChangedNotification] {
-                    _ = AXObserverRemoveNotification(focusObserver, observedApplication, notification as CFString)
-                }
-            }
-        }
-        focusObserver = nil
-        observedApplication = nil
+        removeFocusObserver()
         target = nil
     }
 }

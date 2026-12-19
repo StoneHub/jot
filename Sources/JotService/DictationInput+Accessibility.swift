@@ -31,6 +31,27 @@ extension DictationInput {
         return AXValueGetValue(raw as! AXValue, .cfRange, &range) ? range : nil
     }
 
+    /// Process id of the owner of an accessibility element, or nil when unavailable.
+    nonisolated static func pid(of element: AXUIElement) -> pid_t? {
+        var pid: pid_t = 0
+        return AXUIElementGetPid(element, &pid) == .success && pid > 0 ? pid : nil
+    }
+
+    /// The system-wide focused element and its owning process id, including non-activating floating panels.
+    nonisolated static func systemWideFocusedField(timeout: Float = 0.005) -> (pid: pid_t, field: AXUIElement)? {
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, timeout)
+        guard let field = focusedField(systemWide), let pid = pid(of: field) else { return nil }
+        return (pid, field)
+    }
+
+    /// System-wide focused element read distinguishing timeouts from empty focus, for non-activating panels.
+    nonisolated static func systemWideFocusRead(timeout: Float = 0.005) -> FocusRead {
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, timeout)
+        return focusRead(systemWide)
+    }
+
     /// The focused element, a fresh reference with the default timeout; uses the timeout already set on `application`.
     nonisolated static func focusedField(_ application: AXUIElement) -> AXUIElement? {
         var value: CFTypeRef?

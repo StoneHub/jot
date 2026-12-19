@@ -16,13 +16,30 @@ public final class DictationCoordinator {
         willSet { stateWillChange() }
         didSet { stateChanged(); ControlEvents.signal() }
     }
+    /// True while a single-tap mic key dictation is streaming phrases live into the focused field.
+    public private(set) var isLiveMode = false
+    /// Key to replay once a Return-ended live dictation flushes its trailing audio.
+    public struct SubmitKey: Equatable, Sendable {
+        public let keyCode: UInt16
+        public let modifiers: ShortcutModifiers
+        public init(keyCode: UInt16, modifiers: ShortcutModifiers) {
+            self.keyCode = keyCode
+            self.modifiers = modifiers
+        }
+    }
     /// External controllers read capture, recognition and delivery from this.
     var currentAttempt: DictationAttempt? { recovery.currentAttempt }
     let recovery: DictationRecovery
     private var ticket = UUID()
     private var started = Date()
+    private var attemptStartOffset = 0.0
     private var attemptEndOffset: Double?
     private var recoveryTask: Task<Void, Never>?
+    private var liveEligibleAt = 0.0
+    private var liveBuffer = LiveDictationBuffer()
+    private var liveQueue: [String] = []
+    private var liveDeliveryTask: Task<Void, Never>?
+    private var liveAllVerified = true
     /// The entries enabled when the hold began, so a mid-hold edit does not change what gets inserted.
     private var vocabulary = PersonalVocabulary()
     private let speakerMute = DictationSpeakerMute()
@@ -36,6 +53,8 @@ public final class DictationCoordinator {
     private let input: DictationInput
     private let settings: JotSettings
     private let deliver: @MainActor (DictationInput, String) async throws -> DictationInput.DeliveryResult
+    private let submitKey: @MainActor (DictationInput, UInt16, ShortcutModifiers) async -> Void
+    private let liveEnded: () -> Void
     private let now: @MainActor () -> Date
     private let currentVocabulary: () -> PersonalVocabulary
     private let shortcut: () -> DictationShortcut
@@ -52,13 +71,17 @@ public final class DictationCoordinator {
     init(owner: AnyObject, timeline: ListeningTimeline, library: SessionLibrary, cleanup: LiveCleanup, transcriber: Transcriber,
          input: DictationInput, settings: JotSettings,
          deliver: @escaping @MainActor (DictationInput, String) async throws -> DictationInput.DeliveryResult,
+         submitKey: @escaping @MainActor (DictationInput, UInt16, ShortcutModifiers) async -> Void = { input, keyCode, modifiers in
+             await input.postSubmitKey(keyCode: keyCode, modifiers: modifiers)
+         },
+         liveEnded: @escaping () -> Void = {},
          now: @escaping @MainActor () -> Date, currentVocabulary: @escaping () -> PersonalVocabulary,
          shortcut: @escaping () -> DictationShortcut, canHold: @escaping () -> Bool, closeChunk: @escaping () -> Void,
          markPerformance: @escaping (PerformanceEventKind) -> Void, recordPerformance: @escaping (PerformanceJob) -> Void,
          setNotice: @escaping (String) -> Void, setRecoveryNotice: @escaping (String) -> Void,
          stateWillChange: @escaping () -> Void, stateChanged: @escaping () -> Void) {
         self.owner = owner; self.timeline = timeline; self.library = library; self.cleanup = cleanup; self.transcriber = transcriber
-        self.input = input; self.settings = settings; self.deliver = deliver; self.now = now
+        self.input = input; self.settings = settings; self.deliver = deliver; self.submitKey = submitKey; self.liveEnded = liveEnded; self.now = now
         self.currentVocabulary = currentVocabulary; self.shortcut = shortcut; self.canHold = canHold; self.closeChunk = closeChunk
         self.markPerformance = markPerformance; self.recordPerformance = recordPerformance
         self.setNotice = setNotice; self.setRecoveryNotice = setRecoveryNotice
@@ -67,12 +90,13 @@ public final class DictationCoordinator {
     }
 
     isolated deinit {
+        liveDeliveryTask?.cancel()
         recoveryTask?.cancel()
         recovery.closeActivePersistence()
     }
 
     /// True while release work or recovery is still finishing; the harness waits on it.
-    var isBusy: Bool { isPending || recoveryTask != nil }
+    var isBusy: Bool { isPending || recoveryTask != nil || liveDeliveryTask != nil }
     var recoveryRunning: Bool { recoveryTask != nil }
 
     func begin() {
@@ -83,17 +107,103 @@ public final class DictationCoordinator {
         if settings.bool(JotDefaultsKey.muteSpeakersDuringDictation) { speakerMute.begin() }
         vocabulary = currentVocabulary()
         cleanup.cancelDictationCleanup()
+        attemptStartOffset = timeline.ambientOffset
+        liveBuffer = LiveDictationBuffer()
+        liveQueue.removeAll()
+        liveDeliveryTask?.cancel(); liveDeliveryTask = nil
+        liveAllVerified = true
         started = timeline.sessionStarted.addingTimeInterval(timeline.ambientOffset)
-        ticket = UUID(); isActive = true
+        ticket = UUID()
+        isLiveMode = input.isLiveTap
+        liveEligibleAt = isLiveMode ? ProcessInfo.processInfo.systemUptime + ShortcutTracker.doubleTapMaximumInterval : 0
+        isActive = true
         _ = recovery.beginAttempt(id: ticket.uuidString, sessionID: timeline.sessionID, startedAt: started)
         if settings.bool(JotDefaultsKey.highlightTargetField) { highlight.show(follow: { [weak self] in self?.input.targetFrame() }) }
         markPerformance(.dictationStarted)
-        setNotice("Listening for dictation… release \(shortcut().displayName) to insert.")
+        if isLiveMode {
+            setNotice("Dictating… press Return, click Send, or tap \(shortcut().displayName) to stop.")
+        } else {
+            setNotice("Listening for dictation… release \(shortcut().displayName) to insert.")
+        }
+    }
+
+    /// Transitions an active mic-key capture into live-streaming tap mode.
+    func latch(eligibleAfter delay: TimeInterval = ShortcutTracker.doubleTapMaximumInterval) {
+        guard isActive, !isLiveMode else { return }
+        isLiveMode = true
+        liveEligibleAt = ProcessInfo.processInfo.systemUptime + max(0, delay)
+        setNotice("Dictating… press Return, click Send, or tap \(shortcut().displayName) to stop.")
+    }
+
+    /// Streams newly recognized rows into the focused field while latched live-tap dictation is active.
+    func receiveRecognizedRows(_ rows: [Transcript], for job: AudioJob) {
+        guard isLiveMode, isActive || isPending,
+              let attempt = recovery.currentAttempt, attempt.sessionID == job.sessionID else { return }
+        if let end = attemptEndOffset, job.offset >= end - 0.001 { return }
+        let jobEnd = job.offset + AudioClock.seconds(samples: job.samples.count)
+        guard jobEnd > attemptStartOffset + 0.001 else { return }
+        let relevant = rows.filter { row in
+            row.endSeconds > attemptStartOffset + 0.001
+                && (attemptEndOffset.map { row.startSeconds < $0 + 0.001 } ?? true)
+        }
+        let raw = relevant.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        let prepared = DictationCleanup.prepare(raw, vocabulary: vocabulary).text
+        guard !prepared.isEmpty else { return }
+        liveQueue.append(prepared)
+        if isActive { kickLiveDelivery() }
+    }
+
+    private func kickLiveDelivery() {
+        guard liveDeliveryTask == nil, isActive, isLiveMode, !liveQueue.isEmpty else { return }
+        let runTicket = ticket
+        let eligibleAt = liveEligibleAt
+        let owner = self.owner
+        liveDeliveryTask = Task { [weak self] in
+            defer { withExtendedLifetime(owner) {} }
+            let remaining = eligibleAt - ProcessInfo.processInfo.systemUptime
+            if remaining > 0 {
+                try? await Task.sleep(for: .seconds(remaining))
+            }
+            while !Task.isCancelled, let self, self.ticket == runTicket,
+                  self.isActive, self.isLiveMode, !self.liveQueue.isEmpty {
+                let nextChunk = self.liveQueue.removeFirst()
+                var candidate = self.liveBuffer
+                let delta = candidate.append(nextChunk)
+                guard !delta.isEmpty else { continue }
+                do {
+                    let delivery = try await self.deliver(self.input, delta)
+                    guard self.ticket == runTicket else { break }
+                    self.liveBuffer = candidate
+                    if !delivery.verified { self.liveAllVerified = false }
+                    self.library.countUsage([.delivery(verified: delivery.verified, path: delivery.path)])
+                    if Task.isCancelled { break }
+                } catch {
+                    if self.ticket == runTicket {
+                        self.liveQueue.insert(nextChunk, at: 0)
+                        if self.isActive && self.isLiveMode {
+                            self.endLiveQuietly()
+                        }
+                    }
+                    break
+                }
+            }
+            if let self, self.ticket == runTicket {
+                self.liveDeliveryTask = nil
+                if !Task.isCancelled, self.isActive, self.isLiveMode, !self.liveQueue.isEmpty {
+                    self.kickLiveDelivery()
+                }
+            }
+        }
     }
 
     /// `releasedAt` is the key event's own time (system uptime). Latency is measured from it, so a stalled main thread that
     /// delays this call lengthens the figure instead of hiding in it. A time that is not from this clock falls back to now.
     func end(releasedAt eventTime: Double = ProcessInfo.processInfo.systemUptime) {
+        if isLiveMode {
+            endLive(releasedAt: eventTime, submit: nil)
+            return
+        }
         speakerMute.end()
         guard isActive, recovery.currentAttempt != nil else { highlight.hide(); return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -120,17 +230,109 @@ public final class DictationCoordinator {
         }
     }
 
+    /// Finishes latched live-tap dictation, flushing any trailing spoken audio into the field and optionally replaying Return/Cmd+Return.
+    func endLive(releasedAt eventTime: Double = ProcessInfo.processInfo.systemUptime, submit: SubmitKey?) {
+        speakerMute.end()
+        guard isActive, recovery.currentAttempt != nil else {
+            isLiveMode = false
+            highlight.hide()
+            if let submit {
+                let owner = self.owner
+                Task { [weak self] in
+                    defer { withExtendedLifetime(owner) {} }
+                    guard let self else { return }
+                    await self.submitKey(self.input, submit.keyCode, submit.modifiers)
+                    self.input.discardTarget()
+                }
+            } else {
+                input.discardTarget()
+            }
+            return
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let released = eventTime <= now && now - eventTime < 5 ? eventTime : now
+        let runTicket = ticket
+        closeChunk()
+        isActive = false
+        isPending = true
+        highlight.process()
+        markPerformance(.dictationReleased)
+        let endedAt = timeline.sessionStarted.addingTimeInterval(timeline.ambientOffset)
+        guard let attempt = recovery.beginRecognizing(endedAt: endedAt) else {
+            isLiveMode = false
+            isPending = false
+            highlight.hide()
+            input.discardTarget()
+            return
+        }
+        attemptEndOffset = timeline.ambientOffset
+        setNotice("Finishing dictation…")
+        transcriber.kick()
+        recoveryTask?.cancel()
+        let owner = self.owner
+        recoveryTask = Task { [weak self] in
+            defer { withExtendedLifetime(owner) {} }
+            await self?.finishLiveAttempt(id: attempt.id, ticket: runTicket,
+                                          throughOffset: self?.attemptEndOffset ?? 0,
+                                          releasedAt: released, submit: submit)
+        }
+    }
+
+    /// Quietly ends live-tap dictation when the user clicks Send, changes focus, presses Escape, or begins typing.
+    /// No further text is typed into the field; any already-typed words and trailing captured speech finish saving
+    /// silently so nothing is lost from dictation history or Review saved dictation.
+    func endLiveQuietly() {
+        speakerMute.end(); highlight.hide()
+        let inFlightDelivery = liveDeliveryTask
+        inFlightDelivery?.cancel()
+        input.discardTarget()
+        liveEnded()
+        guard isActive, recovery.currentAttempt != nil else {
+            if !isPending {
+                liveDeliveryTask = nil
+                liveQueue.removeAll()
+                isLiveMode = false
+            }
+            return
+        }
+        let runTicket = ticket
+        closeChunk()
+        isActive = false
+        isPending = true
+        let endedAt = timeline.sessionStarted.addingTimeInterval(timeline.ambientOffset)
+        guard let attempt = recovery.beginRecognizing(endedAt: endedAt) else {
+            liveDeliveryTask = nil
+            liveQueue.removeAll()
+            isLiveMode = false
+            isPending = false
+            return
+        }
+        attemptEndOffset = timeline.ambientOffset
+        setNotice("")
+        transcriber.kick()
+        recoveryTask?.cancel()
+        let owner = self.owner
+        recoveryTask = Task { [weak self] in
+            defer { withExtendedLifetime(owner) {} }
+            await self?.finishQuietLiveAttempt(id: attempt.id, ticket: runTicket,
+                                               throughOffset: self?.attemptEndOffset ?? 0,
+                                               inFlightDelivery: inFlightDelivery)
+        }
+    }
+
     /// A tap explicitly discards only the current held intent. Continuous listening
     /// rows and earlier saved dictations remain untouched. A tap while paused never began a hold, so the finished
     /// attempt still in `currentAttempt`, perhaps one kept for review, is not this tap's to delete.
     func cancelTap() {
         speakerMute.end(); highlight.hide()
+        liveDeliveryTask?.cancel(); liveDeliveryTask = nil
+        liveQueue.removeAll()
         input.discardTarget()
-        guard isActive || isPending else { return }
+        guard isActive || isPending else { isLiveMode = false; return }
         markPerformance(.dictationCancelled)
         recovery.discardCurrentTap()
         recoveryTask?.cancel(); recoveryTask = nil
-        isActive = false; isPending = false; ticket = UUID()
+        isActive = false; isPending = false; isLiveMode = false; ticket = UUID()
         attemptEndOffset = nil
         setRecoveryNotice("Current dictation discarded. Listening history was kept.")
     }
@@ -151,8 +353,10 @@ public final class DictationCoordinator {
     /// Clear in Dictations drops the live attempt along with the rows.
     func discardForHistoryReset() {
         recovery.discardForHistoryReset()
+        liveDeliveryTask?.cancel(); liveDeliveryTask = nil
+        liveQueue.removeAll()
         recoveryTask?.cancel(); recoveryTask = nil
-        isActive = false; isPending = false; attemptEndOffset = nil
+        isActive = false; isPending = false; isLiveMode = false; attemptEndOffset = nil
         speakerMute.end(); highlight.hide(); input.discardTarget()
     }
 
@@ -167,6 +371,7 @@ public final class DictationCoordinator {
     }
 
     func waitForRecovery() async {
+        if let liveDeliveryTask { await liveDeliveryTask.value }
         if let recoveryTask { await recoveryTask.value }
         await recovery.flush()
     }
@@ -197,6 +402,143 @@ public final class DictationCoordinator {
                   inferenceSeconds: nil, completionSeconds: completionSeconds ?? sinceRelease, cleanupSeconds: cleanupSeconds,
                   deliverySeconds: deliverySeconds, cleanupOutcome: cleanupOutcome)
         }
+    }
+
+    private func finishQuietLiveAttempt(id: String, ticket runTicket: UUID, throughOffset: Double,
+                                        inFlightDelivery: Task<Void, Never>?) async {
+        defer {
+            if ticket == runTicket {
+                liveDeliveryTask = nil
+                isLiveMode = false
+                isPending = false
+                attemptEndOffset = nil
+                liveQueue.removeAll()
+                recovery.clearIfSessionDeleted(attemptID: id)
+                recoveryTask = nil
+            }
+        }
+        if let inFlightDelivery { await inFlightDelivery.value }
+        guard let started = recovery.currentAttempt, started.id == id else { return }
+        let stalled = !(await transcriber.waitUntilProcessed(sessionID: started.sessionID, through: throughOffset))
+        if stalled { recovery.markStalledGap() }
+        guard await recovery.isCurrentAfterDeletion(id, session: started.sessionID),
+              var attempt = recovery.currentAttempt, attempt.id == id else { return }
+
+        var combined = liveBuffer
+        var undelivered = ""
+        while !liveQueue.isEmpty {
+            let nextChunk = liveQueue.removeFirst()
+            let delta = combined.append(nextChunk)
+            if !delta.isEmpty { undelivered += delta }
+        }
+        let fullText = combined.fullText
+        if fullText.isEmpty {
+            recovery.discardCurrentTap()
+            return
+        }
+
+        attempt.text = fullText
+        attempt.hasGap = recovery.attemptHadGap
+        attempt.updatedAt = now()
+        attempt.state = .ready
+        if (try? await recovery.persistTransition(attempt)) == true {
+            await recovery.appendDictationHistoryRow(for: attempt)
+            if undelivered.isEmpty {
+                _ = await recovery.persistDeliverySuccess(attempt, verified: liveAllVerified)
+                setRecoveryNotice(liveAllVerified ? "Dictation inserted." : "Dictation was saved; check the field before retrying.")
+            } else {
+                _ = await recovery.persistDeliveryFailure(attempt)
+                setRecoveryNotice("Trailing dictation was saved. Choose Review saved dictation to copy it.")
+            }
+        }
+        library.refreshRecent()
+    }
+
+    private func finishLiveAttempt(id: String, ticket runTicket: UUID, throughOffset: Double,
+                                   releasedAt released: Double, submit: SubmitKey?) async {
+        defer {
+            if ticket == runTicket {
+                input.discardTarget()
+                isLiveMode = false
+                isPending = false
+                attemptEndOffset = nil
+                liveQueue.removeAll()
+                recovery.clearIfSessionDeleted(attemptID: id)
+                recoveryTask = nil
+            }
+        }
+        defer { if !isActive && ticket == runTicket { highlight.hide() } }
+        var timing = Timing(released: released)
+        defer {
+            let job = timing.job
+            recordPerformance(job)
+            let latency: [UsageCounter] = job.outcome == .completed ? [.dictationLatency(.init(seconds: job.completionSeconds))] : []
+            library.countUsage([.dictation(job.outcome)] + latency)
+        }
+        if let liveDeliveryTask { await liveDeliveryTask.value }
+        guard let started = recovery.currentAttempt, started.id == id else { return }
+        timing.holdSeconds = max(0, (started.endedAt ?? started.startedAt).timeIntervalSince(started.startedAt))
+        let stalled = !(await transcriber.waitUntilProcessed(sessionID: started.sessionID, through: throughOffset))
+        if stalled { recovery.markStalledGap() }
+        timing.recognitionSeconds = timing.sinceRelease
+        guard await recovery.isCurrentAfterDeletion(id, session: started.sessionID),
+              var attempt = recovery.currentAttempt, attempt.id == id else { return }
+
+        var tailDelta = ""
+        while !liveQueue.isEmpty {
+            let nextChunk = liveQueue.removeFirst()
+            let delta = liveBuffer.append(nextChunk)
+            if !delta.isEmpty { tailDelta += delta }
+        }
+
+        var deliveredVerified = !liveBuffer.fullText.isEmpty && liveAllVerified
+        if !tailDelta.isEmpty {
+            let began = Timing.now
+            do {
+                let delivery = try await deliver(input, tailDelta)
+                timing.deliverySeconds = max(0, Timing.now - began)
+                library.countUsage([.delivery(verified: delivery.verified, path: delivery.path)])
+                if !delivery.verified { liveAllVerified = false }
+                deliveredVerified = liveAllVerified
+                if delivery.verified { highlight.finish() }
+            } catch {
+                timing.deliverySeconds = max(0, Timing.now - began)
+                library.countUsage([.insertion(.failed)])
+                liveAllVerified = false
+                deliveredVerified = false
+            }
+        } else if !liveBuffer.fullText.isEmpty {
+            highlight.finish()
+        }
+
+        if let submit, ticket == runTicket {
+            await submitKey(input, submit.keyCode, submit.modifiers)
+        }
+
+        let fullText = liveBuffer.fullText
+        if fullText.isEmpty {
+            recovery.discardCurrentTap()
+            setNotice("")
+            timing.finish(.noSpeech)
+            return
+        }
+
+        attempt.text = fullText
+        attempt.hasGap = recovery.attemptHadGap
+        attempt.updatedAt = now()
+        attempt.state = .ready
+        do {
+            guard try await recovery.persistTransition(attempt) else { return }
+            await recovery.appendDictationHistoryRow(for: attempt)
+            _ = await recovery.persistDeliverySuccess(attempt, verified: deliveredVerified)
+            setRecoveryNotice(deliveredVerified ? "Dictation inserted." : "Dictation was saved; check the field before retrying.")
+            setNotice("")
+            timing.finish(deliveredVerified ? .completed : .deliveryUnverified)
+        } catch {
+            setNotice("Could not save dictation record: \(error.localizedDescription)")
+            timing.finish(.failed)
+        }
+        library.refreshRecent()
     }
 
     private func finishAttempt(id: String, throughOffset: Double, releasedAt released: Double) async {
