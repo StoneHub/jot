@@ -198,6 +198,9 @@ public actor AppleSpeechEngine: StreamingRecognitionEngine {
         active.readTask.cancel()
         await active.analyzer.cancelAndFinishNow()
         _ = try? await active.readTask.value
+        if active.volatile, let handler = liveEmissionHandler {
+            await handler(.reset)
+        }
     }
 
     public func stream(samples: [Float], sessionOffset: Double, isFinal: Bool) async throws -> [WordTiming] {
@@ -254,11 +257,16 @@ public actor AppleSpeechEngine: StreamingRecognitionEngine {
         try await analyzer.prepareToAnalyze(in: format)
         let collector = SpeechResultCollector()
         let handler = volatile ? liveEmissionHandler : nil
+        if let handler {
+            await handler(.reset)
+        }
         let readTask = Task {
             for try await result in transcriber.results {
+                let fallbackStart = result.range.start.seconds
+                let fallbackEnd = result.range.end.seconds
+                let sessionStart = originOffset + (fallbackStart.isFinite ? max(0, fallbackStart) : 0)
+                let sessionEnd = originOffset + (fallbackEnd.isFinite ? max(0, fallbackEnd) : 0)
                 if result.isFinal {
-                    let fallbackStart = result.range.start.seconds
-                    let fallbackEnd = result.range.end.seconds
                     var batch: [SpeechTimingRuns.Run] = []
                     for run in result.text.runs {
                         let text = String(result.text[run.range].characters)
@@ -270,14 +278,11 @@ public actor AppleSpeechEngine: StreamingRecognitionEngine {
                     await collector.append(batch)
                     if let handler {
                         let finalText = String(result.text.characters)
-                        await handler(.final(text: finalText))
+                        await handler(.final(text: finalText, sessionStart: sessionStart, sessionEnd: sessionEnd))
                     }
-                } else if let handler {
+                } else if let handler, fallbackEnd.isFinite {
                     let volatileText = String(result.text.characters)
-                    let endSeconds = result.range.end.seconds
-                    if endSeconds.isFinite {
-                        await handler(.volatile(text: volatileText, rangeEnd: endSeconds))
-                    }
+                    await handler(.volatile(text: volatileText, sessionStart: sessionStart, sessionEnd: sessionEnd))
                 }
             }
         }

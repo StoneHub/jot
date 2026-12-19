@@ -15,10 +15,12 @@ public protocol RecognitionEngine: Sendable {
 
 /// Real-time text pushed from a streaming recognition engine during latched live-tap dictation.
 public enum LiveSpeechEmission: Sendable, Equatable {
-    /// Progressive hypothesis covering the current utterance up through `rangeEnd` (stream-local seconds).
-    case volatile(text: String, rangeEnd: Double)
-    /// Finalized text for the current utterance.
-    case final(text: String)
+    /// Progressive hypothesis covering `[sessionStart, sessionEnd]` on the session clock.
+    case volatile(text: String, sessionStart: Double, sessionEnd: Double)
+    /// Finalized segment covering `[sessionStart, sessionEnd]` on the session clock.
+    case final(text: String, sessionStart: Double, sessionEnd: Double)
+    /// A volatile stream opened or was torn down without finalizing; reset committer state.
+    case reset
 }
 
 /// Optional streaming extension for engines that keep continuous acoustic and language context across consecutive

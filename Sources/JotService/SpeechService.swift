@@ -64,7 +64,7 @@ public final class SpeechService: ObservableObject {
             transcriber: transcriber, now: dependencies.now, lowPowerMode: { [unowned self] in lowPowerMode() },
             isListening: { [unowned self] in ambientEnabled }, isDictating: { [unowned self] in dictation.isActive },
             isLiveDictating: { [unowned self] in dictation.isActive && dictation.isLiveMode },
-            isFastLiveStreaming: { [unowned self] in SpeechEngineCatalog.resolvedChoice(for: settings) == .apple },
+            isFastLiveStreaming: { [unowned self] in pipeline.isStreamingEngineLoaded },
             receivedAudio: { [unowned self] in lastAudioAt = $0 }, droppedAudio: { [unowned self] in droppedSeconds += $0 },
             recordEvent: { [unowned self] in recordEvent($0, $1, duration: $2, session: nil) },
             setNotice: { [unowned self] in notice = $0 }, markDictationGap: { [weak self] in self?.dictation.markGap($0) })

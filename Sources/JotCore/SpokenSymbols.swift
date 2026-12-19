@@ -43,4 +43,16 @@ public enum SpokenSymbols {
         return result
     }
 
+    /// Lowercased proper word prefixes of every multi-word spoken symbol (e.g. `["question"]`, `["open", "square"]`).
+    public static let multiWordPrefixes: Set<[String]> = {
+        var prefixes = Set<[String]>()
+        for entry in replacements {
+            let words = entry.phrase.split(whereSeparator: \.isWhitespace).map { $0.lowercased() }
+            guard words.count > 1 else { continue }
+            for length in 1..<words.count {
+                prefixes.insert(Array(words[0..<length]))
+            }
+        }
+        return prefixes
+    }()
 }

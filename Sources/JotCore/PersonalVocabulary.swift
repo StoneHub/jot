@@ -70,4 +70,20 @@ public struct PersonalVocabulary: Codable, Equatable, Sendable {
     public func applyingToDictation(_ text: String) -> String {
         applying(to: SpokenSymbols.applying(to: text))
     }
+
+    /// Proper word prefixes of multi-word spoken symbols and enabled vocabulary phrases so live streaming
+    /// does not split a multi-word trigger across chunk boundaries.
+    public func dictationMultiWordPrefixes() -> Set<[String]> {
+        var prefixes = SpokenSymbols.multiWordPrefixes
+        for entry in entries where entry.enabled {
+            let words = entry.matchPhrase.split(whereSeparator: \.isWhitespace)
+                .map { $0.lowercased().trimmingCharacters(in: .punctuationCharacters) }
+                .filter { !$0.isEmpty }
+            guard words.count > 1 else { continue }
+            for length in 1..<words.count {
+                prefixes.insert(Array(words[0..<length]))
+            }
+        }
+        return prefixes
+    }
 }

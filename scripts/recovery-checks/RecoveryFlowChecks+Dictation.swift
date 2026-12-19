@@ -222,25 +222,28 @@ extension RecoveryFlowChecks {
         precondition(!service.dictation.isActive && !service.dictation.isPending && !service.dictation.isLiveMode && !service.dictation.isBusy,
                      "Live dictation must settle cleanly after unverified mid-flight quiet stop")
 
-        // 6. Fast volatile stream push: commits stable prefix words before isFinal, ignores duplicate recordedRows,
-        // and splices only the remaining tail on Return without stripping sentence punctuation.
+        // 6. Fast volatile stream push: ignores stale emissions predating this tap (F4), commits stable prefix words
+        // before isFinal, ignores duplicate recordedRows, and splices only the remaining tail on Return.
         probe.delivered.removeAll()
         submittedKeys.removeAll()
+        let startOffset = service.timeline.ambientOffset
         service.dictation.begin()
         service.dictation.latch(eligibleAfter: 0)
-        service.dictation.receiveLiveEmission(.volatile(text: "Hey team", rangeEnd: 1.0))
-        service.dictation.receiveLiveEmission(.volatile(text: "Hey team, this streams", rangeEnd: 2.0))
-        service.dictation.receiveLiveEmission(.volatile(text: "Hey team, this streams fast", rangeEnd: 3.0))
+        // A stale final from an earlier discarded tap (ending at or before startOffset) must be ignored.
+        service.dictation.receiveLiveEmission(.final(text: "Discarded earlier tap.", sessionStart: 0, sessionEnd: startOffset))
+        service.dictation.receiveLiveEmission(.volatile(text: "Hey team", sessionStart: startOffset, sessionEnd: startOffset + 1.0))
+        service.dictation.receiveLiveEmission(.volatile(text: "Hey team, this streams", sessionStart: startOffset, sessionEnd: startOffset + 2.0))
+        service.dictation.receiveLiveEmission(.volatile(text: "Hey team, this streams fast", sessionStart: startOffset, sessionEnd: startOffset + 3.0))
         await service.waitForRecoveryVerification()
-        precondition(probe.delivered == ["Hey", " team, this streams"],
-                     "Expected volatile local-agreement deltas before isFinal, got \(probe.delivered)")
+        precondition(probe.delivered == ["Hey", " team, this"],
+                     "Expected volatile local-agreement deltas (holding back trailing token) before isFinal, got \(probe.delivered)")
         // Finalization pushes only the remaining tail and recordedRows must not duplicate it.
-        service.dictation.receiveLiveEmission(.final(text: "Hey team, this streams fast."))
+        service.dictation.receiveLiveEmission(.final(text: "Hey team, this streams fast.", sessionStart: startOffset, sessionEnd: startOffset + 3.2))
         probe.now += 0.2
         service.ingestRecoveryVerification(samples: Array(repeating: Float(1), count: 3_200), at: probe.now)
         service.dictation.endLive(submit: .init(keyCode: 36, modifiers: []))
         await service.waitForRecoveryVerification()
-        precondition(probe.delivered == ["Hey", " team, this streams", " fast."],
+        precondition(probe.delivered == ["Hey", " team, this", " streams fast."],
                      "Expected only uncommitted tail with period preserved and no recordedRows duplicate, got \(probe.delivered)")
         precondition(submittedKeys.count == 1 && submittedKeys[0].0 == 36, "Expected Return replay after volatile stream push")
         precondition(service.dictation.currentAttempt?.text == "Hey team, this streams fast.",
