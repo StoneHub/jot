@@ -23,7 +23,7 @@ extension DictationInput {
         guard let target, let reader = suggestionFieldReader(for: target) else { return nil }
         let readback = await Task.detached(priority: .userInitiated) { reader.read() }.value
         guard !Task.isCancelled, generation == targetGeneration, revision == suggestionKeyRevision,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
+              target.isNonActivating || NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
               let readback else { return nil }
         drawnHint = (target.field, readback.value, readback.drawnHint)
         return suggestionField(from: readback, target: target)
@@ -38,7 +38,7 @@ extension DictationInput {
         let pid = target.pid, field = target.field
         let readback = await Task.detached(priority: .userInitiated) { reader.read() }.value
         guard let readback, expected.generation == targetGeneration, expected.keyRevision == suggestionKeyRevision,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
+              target.isNonActivating || NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
         drawnHint = (field, readback.value, readback.drawnHint)
         guard readback.draft == expected.draft, readback.role == expected.role, readback.placeholder == expected.placeholder,
               let frame = readback.frame else { return nil }
@@ -46,8 +46,10 @@ extension DictationInput {
     }
 
     private func suggestionFieldReader(for target: Target) -> SuggestionFieldReader? {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid, let primary = NSScreen.screens.first else { return nil }
-        return SuggestionFieldReader(pid: target.pid, field: target.field, knownHint: knownHint(for: target.field),
+        guard target.isNonActivating || NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid,
+              let primary = NSScreen.screens.first else { return nil }
+        return SuggestionFieldReader(pid: target.pid, field: target.field, isNonActivating: target.isNonActivating,
+                                     knownHint: knownHint(for: target.field),
                                      primaryScreenHeight: primary.frame.height)
     }
 

@@ -11,6 +11,9 @@ import JotEngine
 public struct SpeechServiceDependencies: Sendable {
     public var infer: @MainActor (SpeechPipeline, AudioJob, TranscriptionTuning) async throws -> SpeechOutput
     public var deliver: @MainActor (DictationInput, String) async throws -> DictationInput.DeliveryResult
+    public var submitKey: @MainActor (DictationInput, UInt16, ShortcutModifiers) async -> Void = { input, keyCode, modifiers in
+        await input.postSubmitKey(keyCode: keyCode, modifiers: modifiers)
+    }
     public var now: @MainActor () -> Date
     public var cleanup: @MainActor (TranscriptCleanup, [String], Duration) async -> CleanupResult = { cleaner, texts, timeout in
         await cleaner.cleanWithOutcome(texts, timeout: timeout)
@@ -36,6 +39,9 @@ public struct SpeechServiceDependencies: Sendable {
     public init(
         infer: @escaping @MainActor (SpeechPipeline, AudioJob, TranscriptionTuning) async throws -> SpeechOutput,
         deliver: @escaping @MainActor (DictationInput, String) async throws -> DictationInput.DeliveryResult,
+        submitKey: @escaping @MainActor (DictationInput, UInt16, ShortcutModifiers) async -> Void = { input, keyCode, modifiers in
+            await input.postSubmitKey(keyCode: keyCode, modifiers: modifiers)
+        },
         now: @escaping @MainActor () -> Date,
         cleanup: @escaping @MainActor (TranscriptCleanup, [String], Duration) async -> CleanupResult = { cleaner, texts, timeout in
             await cleaner.cleanWithOutcome(texts, timeout: timeout)
@@ -55,6 +61,7 @@ public struct SpeechServiceDependencies: Sendable {
     ) {
         self.infer = infer
         self.deliver = deliver
+        self.submitKey = submitKey
         self.now = now
         self.cleanup = cleanup
         self.intelligenceAvailability = intelligenceAvailability

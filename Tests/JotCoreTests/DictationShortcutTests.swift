@@ -167,8 +167,8 @@ final class DictationShortcutTests: XCTestCase {
     func testMicKeyTapStartsAndTheNextTapStops() {
         var tracker = ShortcutTracker()
         XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1), .init(action: .start, consume: true))
-        // The key reports its release right after the press; capture keeps running.
-        XCTAssertEqual(tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1.04), .init(consume: true))
+        // The key reports its release right after the press; capture latches into live mode.
+        XCTAssertEqual(tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1.04), .init(action: .latch, consume: true))
         XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 6), .init(action: .stop, consume: true))
         XCTAssertEqual(tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 6.04), .init(consume: true))
         XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 7).action, .start)
@@ -200,14 +200,48 @@ final class DictationShortcutTests: XCTestCase {
         XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 5), .init(action: .stop, consume: true))
     }
 
-    func testOtherKeyCancelsAMicKeyCaptureAndPassesThrough() {
+    func testOtherKeyEndsLatchedLiveMicCaptureQuietlyWhileHeldStillCancels() {
         var tracker = ShortcutTracker()
+        // Latched live tap: plain typing ends live capture quietly and passes the key through.
         _ = tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1)
-        _ = tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1.04)
+        XCTAssertEqual(tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1.04), .init(action: .latch, consume: true))
         XCTAssertEqual(tracker.handle(.flagsChanged, keyCode: 56, modifiers: [.shift], shortcut: .micKey, at: 2), .init())
-        XCTAssertEqual(tracker.handle(.keyDown, keyCode: 0, modifiers: [], shortcut: .micKey, at: 3), .init(action: .cancel))
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: 0, modifiers: [], shortcut: .micKey, at: 3), .init(action: .endLive))
         XCTAssertEqual(tracker.handle(.keyDown, keyCode: 0, modifiers: [], shortcut: .micKey, at: 3.1), .init())
+        // Held push-to-talk: another key still cancels the hold.
         XCTAssertEqual(tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 4).action, .start)
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: 0, modifiers: [], shortcut: .micKey, at: 4.5), .init(action: .cancel))
+        XCTAssertEqual(tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 4.8), .init(consume: true))
+    }
+
+    func testLatchedMicKeySubmitAndEscapeConsumeBothDownAndUp() {
+        var tracker = ShortcutTracker()
+        // Plain Return submits and consumes both keyDown and keyUp.
+        _ = tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1)
+        _ = tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 1.05)
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: 36, modifiers: [], shortcut: .micKey, at: 2),
+                       .init(action: .submit(keyCode: 36, modifiers: []), consume: true))
+        XCTAssertEqual(tracker.handle(.keyUp, keyCode: 36, modifiers: [], shortcut: .micKey, at: 2.05), .init(consume: true))
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: 36, modifiers: [], shortcut: .micKey, at: 2.2), .init())
+
+        // Command-Return also submits; Shift-Return ends live mode without consuming so newline passes through.
+        _ = tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 3)
+        _ = tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 3.05)
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: 36, modifiers: [.command], shortcut: .micKey, at: 4),
+                       .init(action: .submit(keyCode: 36, modifiers: [.command]), consume: true))
+        XCTAssertEqual(tracker.handle(.keyUp, keyCode: 36, modifiers: [.command], shortcut: .micKey, at: 4.05), .init(consume: true))
+
+        _ = tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 5)
+        _ = tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 5.05)
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: 36, modifiers: [.shift], shortcut: .micKey, at: 6),
+                       .init(action: .endLive, consume: false))
+
+        // Escape ends live mode without submitting and consumes both keyDown and keyUp.
+        _ = tracker.handle(.keyDown, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 7)
+        _ = tracker.handle(.keyUp, keyCode: mic, modifiers: [.fn], shortcut: .micKey, at: 7.05)
+        XCTAssertEqual(tracker.handle(.keyDown, keyCode: 53, modifiers: [], shortcut: .micKey, at: 8),
+                       .init(action: .endLive, consume: true))
+        XCTAssertEqual(tracker.handle(.keyUp, keyCode: 53, modifiers: [], shortcut: .micKey, at: 8.05), .init(consume: true))
     }
 
     func testMicKeyPassesThroughUnlessItIsTheShortcutAndResetEndsALatch() {

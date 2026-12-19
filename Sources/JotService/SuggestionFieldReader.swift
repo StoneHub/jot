@@ -9,15 +9,22 @@ import JotCore
 struct SuggestionFieldReader: @unchecked Sendable {
     let pid: pid_t
     let field: AXUIElement
+    let isNonActivating: Bool
     let knownHint: (value: String, hint: String?)?
     let primaryScreenHeight: CGFloat
     private static let timeout: Float = 0.005
 
     /// Nil when the focused element is not the captured field, is no longer editable, or reports no text or selection.
     func read() -> SuggestionFieldReadback? {
-        let application = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(application, Self.timeout)
-        guard let current = DictationInput.focusedField(application), CFEqual(current, field) else { return nil }
+        let current: AXUIElement?
+        if isNonActivating {
+            current = DictationInput.systemWideFocusedField(timeout: Self.timeout)?.field
+        } else {
+            let application = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(application, Self.timeout)
+            current = DictationInput.focusedField(application)
+        }
+        guard let current, CFEqual(current, field) else { return nil }
         AXUIElementSetMessagingTimeout(current, Self.timeout)
         guard (try? DictationInput.validateEditable(current)) != nil,
               let role = DictationInput.stringAttribute(current, kAXRoleAttribute),

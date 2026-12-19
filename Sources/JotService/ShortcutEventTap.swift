@@ -31,7 +31,8 @@ final class ShortcutEventTap: @unchecked Sendable {
     }
 
     enum Action: Equatable {
-        case start, stop(TimeInterval), discardTap, doubleTap, cancel
+        case start, latch, stop(TimeInterval), submit(keyCode: UInt16, modifiers: ShortcutModifiers, at: TimeInterval)
+        case endLive, discardTap, doubleTap, cancel
         case suggestionRequest, suggestionAccept, suggestionDismiss(SuggestionHistoryEntry.Action)
         case suggestionRefused, typed
         case typoFixRequest
@@ -262,15 +263,17 @@ final class ShortcutEventTap: @unchecked Sendable {
         // Auto-repeat of a held chord shortcut's own key is not typing; it must not cancel the hold's field lookup.
         let shortcutRepeat = repeating && recording && config.shortcut.keyCode == keyCode
         let observingTyping = recording || wasSuggestionActive || suggestionKeys.state != .idle || config.observeTyping
-        if kind == .keyDown && !suggestion.screenshot && !shortcutRepeat && !micKey && observingTyping { actions.append(.typed) }
+        let pendingTyped = kind == .keyDown && !suggestion.screenshot && !shortcutRepeat && !micKey && observingTyping
         if let request = config.suggestionShortcut, request.keyCode == keyCode,
            request.modifiers == unmodifiedFn, !allowed {
+            if pendingTyped { actions.append(.typed) }
             if kind == .keyDown && !repeating { actions.append(.suggestionRefused) }
             return Decision(consume: false, actions: actions)
         }
         if recording, config.shortcut.keyCode == nil, kind == .flagsChanged, modifiers.contains(.fn),
            let request = config.suggestionShortcut, !unmodifiedFn.isEmpty,
            unmodifiedFn.subtracting(request.modifiers).isEmpty {
+            if pendingTyped { actions.append(.typed) }
             return Decision(consume: false, actions: actions)
         }
         if !config.dictationEnabled || config.shortcut.keyCode != nil {
@@ -279,13 +282,22 @@ final class ShortcutEventTap: @unchecked Sendable {
                 actions.append(allowed ? .suggestionRequest : .suggestionRefused)
             }
         }
-        guard config.dictationEnabled else { return Decision(consume: false, actions: actions) }
+        guard config.dictationEnabled else {
+            if pendingTyped { actions.append(.typed) }
+            return Decision(consume: false, actions: actions)
+        }
         let result = tracker.handle(kind, keyCode: keyCode,
             modifiers: config.shortcut.keyCode == nil ? modifiers : unmodifiedFn,
             repeating: repeating, shortcut: config.shortcut, at: timestamp)
+        if pendingTyped && !result.consume { actions.append(.typed) }
         switch result.action {
         case .start: recording = true; actions.append(.start)
+        case .latch: actions.append(.latch)
         case .stop: recording = false; actions.append(.stop(timestamp))
+        case .submit(let submitKey, let submitModifiers):
+            recording = false
+            actions.append(.submit(keyCode: submitKey, modifiers: submitModifiers, at: timestamp))
+        case .endLive: recording = false; actions.append(.endLive)
         case .discardTap: recording = false; actions.append(.discardTap)
         case .doubleTap: recording = false; actions.append(.doubleTap)
         case .cancel: recording = false; actions.append(.cancel)

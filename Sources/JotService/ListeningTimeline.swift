@@ -39,6 +39,7 @@ public final class ListeningTimeline: ObservableObject {
     private var cachedChunkSilenceSeconds = CaptureChunkScheduler.defaultSilenceSeconds
     private var cachedLowPower = false
     private var cachedHolding = false
+    private var cachedLiveDictating = false
     private var cachedScheduler = CaptureChunkScheduler()
     private let settings: JotSettings
     private let library: SessionLibrary
@@ -48,6 +49,7 @@ public final class ListeningTimeline: ObservableObject {
     private let lowPowerMode: () -> Bool
     private let isListening: () -> Bool
     private let isDictating: () -> Bool
+    private let isLiveDictating: () -> Bool
     private let receivedAudio: (Date) -> Void
     private let droppedAudio: (Double) -> Void
     private let recordEvent: (CaptureEventKind, String, Double?) -> Void
@@ -57,6 +59,7 @@ public final class ListeningTimeline: ObservableObject {
     init(settings: JotSettings, library: SessionLibrary, speakers: SpeakerRecognizer, transcriber: Transcriber,
          now: @escaping @MainActor () -> Date, lowPowerMode: @escaping () -> Bool,
          isListening: @escaping () -> Bool, isDictating: @escaping () -> Bool,
+         isLiveDictating: @escaping () -> Bool = { false },
          receivedAudio: @escaping (Date) -> Void, droppedAudio: @escaping (Double) -> Void,
          recordEvent: @escaping (CaptureEventKind, String, Double?) -> Void, setNotice: @escaping (String) -> Void,
          markDictationGap: @escaping (String) -> Void) {
@@ -64,7 +67,8 @@ public final class ListeningTimeline: ObservableObject {
         self.library = library
         self.speakers = speakers
         self.transcriber = transcriber
-        self.now = now; self.lowPowerMode = lowPowerMode; self.isListening = isListening; self.isDictating = isDictating
+        self.now = now; self.lowPowerMode = lowPowerMode; self.isListening = isListening
+        self.isDictating = isDictating; self.isLiveDictating = isLiveDictating
         self.receivedAudio = receivedAudio; self.droppedAudio = droppedAudio
         self.recordEvent = recordEvent; self.setNotice = setNotice
         self.markDictationGap = markDictationGap
@@ -91,22 +95,34 @@ public final class ListeningTimeline: ObservableObject {
         }
         let lowPower = lowPowerMode()
         let holding = isDictating()
+        let liveDictating = isLiveDictating()
         if dirty {
             cachedSilenceLevel = Float(settings.double(JotSettings.silenceLevel))
             cachedChunkMaximumSeconds = settings.double(JotSettings.chunkMaximumSeconds)
             cachedChunkSilenceSeconds = settings.double(JotSettings.chunkSilenceSeconds)
         }
-        if dirty || lowPower != cachedLowPower || holding != cachedHolding {
+        if dirty || lowPower != cachedLowPower || holding != cachedHolding || liveDictating != cachedLiveDictating {
             cachedLowPower = lowPower
             cachedHolding = holding
+            cachedLiveDictating = liveDictating
             // A longer ambient window must not defer recovery writes during a hold.
-            // Respect shorter user settings; release still flushes the tail immediately.
-            let maximum = holding ? min(cachedChunkMaximumSeconds, CaptureChunkScheduler.defaultMaximumSeconds)
-                : LowPowerListening.chunkMaximumSeconds(cachedChunkMaximumSeconds, lowPower: lowPower)
+            // Live tap dictation uses shorter chunk and silence limits so phrases appear promptly.
+            let maximum: Double
+            let silence: Double
+            if liveDictating {
+                maximum = min(cachedChunkMaximumSeconds, 1.5)
+                silence = min(cachedChunkSilenceSeconds, 0.5)
+            } else if holding {
+                maximum = min(cachedChunkMaximumSeconds, CaptureChunkScheduler.defaultMaximumSeconds)
+                silence = cachedChunkSilenceSeconds
+            } else {
+                maximum = LowPowerListening.chunkMaximumSeconds(cachedChunkMaximumSeconds, lowPower: lowPower)
+                silence = cachedChunkSilenceSeconds
+            }
             cachedScheduler = CaptureChunkScheduler(
                 sampleRate: AudioClock.sampleRate, maximumSeconds: maximum,
                 minimumSeconds: CaptureChunkScheduler.defaultMinimumSeconds,
-                silenceSeconds: cachedChunkSilenceSeconds
+                silenceSeconds: silence
             )
         }
         return (cachedSilenceLevel, cachedScheduler)

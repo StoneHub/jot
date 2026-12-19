@@ -4,13 +4,24 @@ import Foundation
 /// and the trigger's key-up remains consumed even when its modifiers were released first.
 public struct ShortcutTracker {
     public enum Event { case keyDown, keyUp, flagsChanged }
-    public enum Action: Equatable { case none, start, stop, discardTap, doubleTap, cancel }
+    public enum Action: Equatable {
+        case none, start, stop, discardTap, doubleTap, cancel
+        /// A short tap of the mic key released into latched live-dictation mode.
+        case latch
+        /// Return or Command-Return pressed while latched: flush trailing speech, stop live dictation, and submit.
+        case submit(keyCode: UInt16, modifiers: ShortcutModifiers)
+        /// Escape or another key ended latched live dictation cleanly without an error or submit.
+        case endLive
+    }
     public struct Result: Equatable {
         public var action: Action = .none
         public var consume = false
     }
     public static let shortTapMaximumDuration: TimeInterval = 0.2
     public static let doubleTapMaximumInterval: TimeInterval = 0.35
+    public static let returnKeyCode: UInt16 = 36
+    public static let keypadEnterKeyCode: UInt16 = 76
+    public static let escapeKeyCode: UInt16 = 53
 
     /// The physical Fn flags events are authoritative. Some Macs also emit a non-text
     /// key pair after Fn release: 179 was recorded on the supported Mac; 63 is Fn itself.
@@ -24,9 +35,11 @@ public struct ShortcutTracker {
     private var pressedAt: TimeInterval?
     private var doubleTapCandidate = false
     private var lastShortReleaseAt: TimeInterval?
-    /// The mic key was tapped and capture runs until its next press; set to that tap's release time.
+    /// The mic key was tapped and capture runs until its next press, Return, Escape, or other activity; set to that tap's release time.
     private var micLatchedAt: TimeInterval?
     private var micLatched: Bool { micLatchedAt != nil }
+    /// Physical key whose key-up must also be consumed after its key-down ended a latched live dictation.
+    private var suppressLatchedKeyUpCode: UInt16?
     public init() {}
     public mutating func reset() {
         held = false
@@ -36,6 +49,7 @@ public struct ShortcutTracker {
         doubleTapCandidate = false
         lastShortReleaseAt = nil
         micLatchedAt = nil
+        suppressLatchedKeyUpCode = nil
     }
 
     public mutating func handle(_ event: Event, keyCode: UInt16, modifiers: ShortcutModifiers,
@@ -43,7 +57,7 @@ public struct ShortcutTracker {
                                 at timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Result {
         if Self.isFnCompanionEvent(event, keyCode: keyCode) { return Result() }
         expireTapSequence(at: timestamp)
-        if shortcut.isMicKey { return handleMicKey(event, keyCode: keyCode, repeating: repeating, at: timestamp) }
+        if shortcut.isMicKey { return handleMicKey(event, keyCode: keyCode, modifiers: modifiers, repeating: repeating, at: timestamp) }
         if shortcut.keyCode == nil {
             if suppressFnUntilRelease {
                 if event == .flagsChanged && !modifiers.contains(.fn) { suppressFnUntilRelease = false }
@@ -104,15 +118,41 @@ public struct ShortcutTracker {
     }
 
     /// The mic key starts capture on press. Released after more than a short tap, it stops (hold to talk); a short tap
-    /// leaves capture running until the next press, because the key can report its release right after the press.
+    /// latches live dictation until the next mic press, Return/Cmd+Return (flush & submit), Escape (stop), or other typing.
     /// A second tap soon after a tap is a double tap, like Fn's: the short capture is discarded.
-    /// Every mic key event is consumed so macOS Dictation stays closed; any other key press cancels a capture.
-    private mutating func handleMicKey(_ event: Event, keyCode: UInt16, repeating: Bool,
+    /// Every mic key event is consumed so macOS Dictation stays closed.
+    private mutating func handleMicKey(_ event: Event, keyCode: UInt16, modifiers: ShortcutModifiers, repeating: Bool,
                                        at timestamp: TimeInterval) -> Result {
+        if let suppressed = suppressLatchedKeyUpCode, keyCode == suppressed {
+            if event == .keyUp {
+                suppressLatchedKeyUpCode = nil
+                return Result(consume: true)
+            }
+            if event == .keyDown && repeating { return Result(consume: true) }
+            suppressLatchedKeyUpCode = nil
+        }
         guard keyCode == DictationShortcut.micKeyCode, event != .flagsChanged else {
-            guard event == .keyDown, held || micLatched else { return Result() }
+            guard event == .keyDown else { return Result() }
+            if held {
+                cancelGesture()
+                return Result(action: .cancel)
+            }
+            guard micLatched else { return Result() }
+            if repeating { return Result() }
+            let cleanModifiers = modifiers.subtracting(.fn)
+            if (keyCode == Self.returnKeyCode || keyCode == Self.keypadEnterKeyCode),
+               cleanModifiers.isEmpty || cleanModifiers == [.command] {
+                cancelGesture()
+                suppressLatchedKeyUpCode = keyCode
+                return Result(action: .submit(keyCode: keyCode, modifiers: cleanModifiers), consume: true)
+            }
+            if keyCode == Self.escapeKeyCode && cleanModifiers.isEmpty {
+                cancelGesture()
+                suppressLatchedKeyUpCode = keyCode
+                return Result(action: .endLive, consume: true)
+            }
             cancelGesture()
-            return Result(action: .cancel)
+            return Result(action: .endLive)
         }
         if event == .keyUp {
             guard held else { return Result(consume: true) }
@@ -121,7 +161,7 @@ public struct ShortcutTracker {
             pressedAt = nil
             if duration > Self.shortTapMaximumDuration { return Result(action: .stop, consume: true) }
             micLatchedAt = timestamp
-            return Result(consume: true)
+            return Result(action: .latch, consume: true)
         }
         if repeating { return Result(consume: true) }
         // A press while capturing stops it, including after a release that never arrived.

@@ -24,8 +24,9 @@ extension DictationInput {
             throw InputError.targetChanged
         }
         let generation = targetGeneration
+        let keepTarget = expected == nil && (isLiveTap || pendingLiveSubmit)
         var path = "accessibility"
-        defer { if targetGeneration == generation { clearTarget() } }
+        defer { if !keepTarget && targetGeneration == generation { clearTarget() } }
         do {
             try await validateTransaction(target, generation: generation)
             guard !text.isEmpty else { return delivery(target, path: "none", outcome: "empty", verified: false) }
@@ -110,11 +111,18 @@ extension DictationInput {
             return FieldInsertionSnapshot(value: draft.value, selection: NSRange(location: draft.location, length: draft.length))
         }
         let pid = target.pid
+        let isNonActivating = target.isNonActivating
         let identity = AccessibilityElement(value: target.field)
         return await Task.detached(priority: .userInitiated) {
-            let application = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(application, Self.snapshotReadTimeout)
-            guard let field = Self.focusedField(application), CFEqual(field, identity.value) else {
+            let field: AXUIElement?
+            if isNonActivating {
+                field = Self.systemWideFocusedField(timeout: Self.snapshotReadTimeout)?.field
+            } else {
+                let application = AXUIElementCreateApplication(pid)
+                AXUIElementSetMessagingTimeout(application, Self.snapshotReadTimeout)
+                field = Self.focusedField(application)
+            }
+            guard let field, CFEqual(field, identity.value) else {
                 return FieldInsertionSnapshot(value: nil, selection: nil)
             }
             AXUIElementSetMessagingTimeout(field, Self.snapshotReadTimeout)
@@ -165,5 +173,27 @@ extension DictationInput {
             try KeyboardTextEvents.make(text, marker: marker)
         }.value
         try await events.dispatch { try await self.validateTransaction(target, generation: generation) }
+    }
+
+    /// Replays a consumed Return / Command-Return into the captured field once live-tap tail delivery finishes.
+    /// Does nothing if focus left the field while trailing speech was finishing.
+    public func postSubmitKey(keyCode: UInt16, modifiers: ShortcutModifiers) async {
+        if target == nil {
+            for _ in 0..<14 where targetAcquisition != nil {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        guard let target else { return }
+        let generation = targetGeneration
+        let marker = Self.pasteEventMarker
+        do {
+            try await validateTransaction(target, generation: generation)
+            let events = try await Task.detached(priority: .userInitiated) {
+                try KeyboardTextEvents.makeKey(keyCode: keyCode, modifiers: modifiers, marker: marker)
+            }.value
+            try await events.dispatch { try await self.validateTransaction(target, generation: generation) }
+        } catch {
+            // Focus moved before submit could be replayed; do not send Return to another window.
+        }
     }
 }

@@ -27,6 +27,9 @@ public final class SpeechService: ObservableObject {
                 throw DictationInput.InputError.targetChanged
             }
             return try await self.dependencies.deliver(input, text)
+        }, submitKey: { [weak self] input, keyCode, modifiers in
+            guard let self, !self.recording.isQuitting, !self.recording.isBlocked else { return }
+            await self.dependencies.submitKey(input, keyCode, modifiers)
         }, now: dependencies.now,
         currentVocabulary: { [unowned self] in vocabulary }, shortcut: { [unowned self] in shortcut },
         canHold: { [unowned self] in canHoldDictation }, closeChunk: { [unowned self] in closeChunk() },
@@ -58,6 +61,7 @@ public final class SpeechService: ObservableObject {
         let timeline = ListeningTimeline(settings: settings, library: library, speakers: speakers,
             transcriber: transcriber, now: dependencies.now, lowPowerMode: { [unowned self] in lowPowerMode() },
             isListening: { [unowned self] in ambientEnabled }, isDictating: { [unowned self] in dictation.isActive },
+            isLiveDictating: { [unowned self] in dictation.isActive && dictation.isLiveMode },
             receivedAudio: { [unowned self] in lastAudioAt = $0 }, droppedAudio: { [unowned self] in droppedSeconds += $0 },
             recordEvent: { [unowned self] in recordEvent($0, $1, duration: $2, session: nil) },
             setNotice: { [unowned self] in notice = $0 }, markDictationGap: { [weak self] in self?.dictation.markGap($0) })
@@ -82,9 +86,10 @@ public final class SpeechService: ObservableObject {
             if !ambientEnabled && canInstallUpdate { objectWillChange.send() }
             samplePerformance()
         },
-        recordedRows: { [weak self] job, _ in
+        recordedRows: { [weak self] job, rows in
             guard let self, job.sessionID == self.timeline.sessionID else { return }
             self.timeline.lastAmbientRowAt = self.dependencies.now()
+            self.dictation.receiveRecognizedRows(rows, for: job)
         }, recognitionCompleted: { [weak self] in self?.dictation.updateAttemptText(for: $0) },
         recognitionFailed: { [weak self] in self?.dictation.noteRecognitionFailure(for: $0) })
 
@@ -389,6 +394,11 @@ public final class SpeechService: ObservableObject {
             }
         }
         result.onDiscardTap = { [weak self] in self?.holdDiscarded() }
+        result.onLatch = { [weak self] in self?.dictation.latch() }
+        result.onSubmit = { [weak self] keyCode, modifiers, timestamp in
+            self?.liveSubmitted(keyCode: keyCode, modifiers: modifiers, releasedAt: timestamp)
+        }
+        result.onEndLiveQuietly = { [weak self] in self?.liveEndedQuietly() }
         shortcutStateReady = true
         return result
     }()
@@ -1002,6 +1012,16 @@ public final class SpeechService: ObservableObject {
 
     func holdDiscarded() {
         dictation.cancelTap()
+        pausedHold.release()
+    }
+
+    func liveSubmitted(keyCode: UInt16, modifiers: ShortcutModifiers, releasedAt released: Double) {
+        dictation.endLive(releasedAt: released, submit: .init(keyCode: keyCode, modifiers: modifiers))
+        pausedHold.release()
+    }
+
+    func liveEndedQuietly() {
+        dictation.endLiveQuietly()
         pausedHold.release()
     }
 

@@ -70,6 +70,69 @@ extension RecoveryFlowChecks {
         print("PASS: a single word bypasses prose cleanup, inserts without a period, and preserves its recognized source.")
     }
 
+    /// Tapped mic-key live dictation streams recognized phrases directly into the field, flushes any tail
+    /// and replays Return on submit without duplicating already-typed text, and stops quietly on Send/focus change.
+    @MainActor static func checkLiveTapDictation(directory: URL) async throws {
+        let store = try TranscriptStore(directory: directory.appendingPathComponent("live-tap"), key: .scratch)
+        let probe = Probe()
+        probe.deliveryFails = false
+        var submittedKeys: [(UInt16, ShortcutModifiers)] = []
+        let service = SpeechService(dependencies: .init(
+            infer: { _, job, _ in
+                let token = job.samples.first.map { Int($0) } ?? 0
+                let phrase = token == 1 ? "First chunk." : token == 2 ? "Tail chunk." : "After click."
+                let row = Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
+                    startSeconds: job.offset, endSeconds: job.offset + AudioClock.seconds(samples: job.samples.count),
+                    text: phrase, mode: "ambient")
+                return SpeechOutput(transcripts: [row], text: row.text, processingSeconds: 0.001)
+            },
+            deliver: { _, text in try probe.deliver(text) },
+            submitKey: { _, keyCode, modifiers in submittedKeys.append((keyCode, modifiers)) },
+            now: { probe.now },
+            cleanup: { _, _, _ in preconditionFailure("Live tap dictation should not invoke LLM prose cleanup") },
+            intelligenceAvailability: { .available }))
+        defer { service.shutdown() }
+        service.highlightTargetField = false; service.muteSpeakersDuringDictation = false
+        service.keepAudioForSpeakerPass = false; service.cleanUpTranscriptions = false
+        service.cleanUpDictation = true
+        service.beginRecoveryVerification(store: store, startedAt: probe.now)
+
+        // 1. Live streaming + Return flush & submit
+        service.dictation.begin()
+        service.dictation.latch(eligibleAfter: 0)
+        probe.now += 1.5
+        service.ingestRecoveryVerification(samples: Array(repeating: Float(1), count: 24_000), at: probe.now)
+        await service.waitForRecoveryVerification()
+        precondition(probe.delivered == ["First chunk."], "Expected first chunk to stream live, got \(probe.delivered)")
+        precondition(submittedKeys.isEmpty, "Submit must not fire before Return")
+
+        probe.now += 0.5
+        service.ingestRecoveryVerification(samples: Array(repeating: Float(2), count: 8_000), at: probe.now)
+        service.dictation.endLive(submit: .init(keyCode: 36, modifiers: []))
+        await service.waitForRecoveryVerification()
+        precondition(probe.delivered == ["First chunk.", " Tail chunk."],
+                     "Expected only the tail chunk after Return without duplication, got \(probe.delivered)")
+        precondition(submittedKeys.count == 1 && submittedKeys[0].0 == 36 && submittedKeys[0].1.isEmpty,
+                     "Expected Return to replay once after tail delivery, got \(submittedKeys)")
+        precondition(!service.dictation.isActive && !service.dictation.isLiveMode, "Live dictation should be inactive after Return")
+
+        // 2. Live streaming + Send click / focus change ends quietly with no error notice
+        probe.delivered.removeAll()
+        submittedKeys.removeAll()
+        service.dictation.begin()
+        service.dictation.latch(eligibleAfter: 0)
+        probe.now += 1.5
+        service.ingestRecoveryVerification(samples: Array(repeating: Float(3), count: 24_000), at: probe.now)
+        await service.waitForRecoveryVerification()
+        precondition(probe.delivered == ["After click."], "Expected chunk to stream before click, got \(probe.delivered)")
+        service.dictation.endLiveQuietly()
+        await service.waitForRecoveryVerification()
+        precondition(service.notice.isEmpty, "Quiet live stop should not post an error notice: \(service.notice)")
+        precondition(submittedKeys.isEmpty, "Quiet live stop must not replay Return")
+        precondition(!service.dictation.isActive && !service.dictation.isLiveMode, "Live dictation should be inactive after quiet stop")
+        print("PASS: live tap dictation streams chunks, flushes tail and replays Return without duplicates, and ends quietly on Send/focus change.")
+    }
+
     /// A silence-bounded block recognized as only "Mm-hmm." while listening is not saved and is recorded as filler only. The same words are kept as the first chunk of continuing speech and when held as a dictation, and a block with any other word is kept. The setting turns the filter off.
     @MainActor static func checkFillerOnlyBlocksAreNotSaved(directory: URL) async throws {
         let probe = Probe()
