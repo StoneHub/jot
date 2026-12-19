@@ -27,6 +27,9 @@ public final class ListeningTimeline: ObservableObject {
     private var consecutiveSilentSamples = 0
     /// Whether the buffered audio has had a drain above the quiet level. Only such a buffer closes early on silence.
     private var heardSinceFlush = false
+    /// Tracks silence across short non-final live-tap slices so a real pause still closes the open speech stream.
+    private var liveHeardSpeechSinceFinal = false
+    private var liveSilentSamplesSinceSpeech = 0
     /// Shorter audio is dropped: recognition on it is noise.
     private static let minimumJobSamples = AudioClock.samples(seconds: 0.2)
     /// Bounds the audio queued for recognition, final chunks included. The recovery harness lowers the budget to reach it.
@@ -40,6 +43,7 @@ public final class ListeningTimeline: ObservableObject {
     private var cachedLowPower = false
     private var cachedHolding = false
     private var cachedLiveDictating = false
+    private var cachedFastLive = false
     private var cachedScheduler = CaptureChunkScheduler()
     private let settings: JotSettings
     private let library: SessionLibrary
@@ -50,6 +54,7 @@ public final class ListeningTimeline: ObservableObject {
     private let isListening: () -> Bool
     private let isDictating: () -> Bool
     private let isLiveDictating: () -> Bool
+    private let isFastLiveStreaming: () -> Bool
     private let receivedAudio: (Date) -> Void
     private let droppedAudio: (Double) -> Void
     private let recordEvent: (CaptureEventKind, String, Double?) -> Void
@@ -60,6 +65,7 @@ public final class ListeningTimeline: ObservableObject {
          now: @escaping @MainActor () -> Date, lowPowerMode: @escaping () -> Bool,
          isListening: @escaping () -> Bool, isDictating: @escaping () -> Bool,
          isLiveDictating: @escaping () -> Bool = { false },
+         isFastLiveStreaming: @escaping () -> Bool = { false },
          receivedAudio: @escaping (Date) -> Void, droppedAudio: @escaping (Double) -> Void,
          recordEvent: @escaping (CaptureEventKind, String, Double?) -> Void, setNotice: @escaping (String) -> Void,
          markDictationGap: @escaping (String) -> Void) {
@@ -68,7 +74,7 @@ public final class ListeningTimeline: ObservableObject {
         self.speakers = speakers
         self.transcriber = transcriber
         self.now = now; self.lowPowerMode = lowPowerMode; self.isListening = isListening
-        self.isDictating = isDictating; self.isLiveDictating = isLiveDictating
+        self.isDictating = isDictating; self.isLiveDictating = isLiveDictating; self.isFastLiveStreaming = isFastLiveStreaming
         self.receivedAudio = receivedAudio; self.droppedAudio = droppedAudio
         self.recordEvent = recordEvent; self.setNotice = setNotice
         self.markDictationGap = markDictationGap
@@ -87,7 +93,7 @@ public final class ListeningTimeline: ObservableObject {
         settingsDirty.withLock { $0 = true }
     }
 
-    private func currentTickSettings() -> (silenceLevel: Float, scheduler: CaptureChunkScheduler) {
+    private func currentTickSettings() -> (silenceLevel: Float, scheduler: CaptureChunkScheduler, fastLive: Bool) {
         let dirty = settingsDirty.withLock { flag -> Bool in
             let wasDirty = flag
             flag = false
@@ -96,20 +102,25 @@ public final class ListeningTimeline: ObservableObject {
         let lowPower = lowPowerMode()
         let holding = isDictating()
         let liveDictating = isLiveDictating()
+        let fastLive = liveDictating && isFastLiveStreaming()
         if dirty {
             cachedSilenceLevel = Float(settings.double(JotSettings.silenceLevel))
             cachedChunkMaximumSeconds = settings.double(JotSettings.chunkMaximumSeconds)
             cachedChunkSilenceSeconds = settings.double(JotSettings.chunkSilenceSeconds)
         }
-        if dirty || lowPower != cachedLowPower || holding != cachedHolding || liveDictating != cachedLiveDictating {
+        if dirty || lowPower != cachedLowPower || holding != cachedHolding || liveDictating != cachedLiveDictating || fastLive != cachedFastLive {
             cachedLowPower = lowPower
             cachedHolding = holding
             cachedLiveDictating = liveDictating
+            cachedFastLive = fastLive
             // A longer ambient window must not defer recovery writes during a hold.
-            // Live tap dictation uses shorter chunk and silence limits so phrases appear promptly.
+            // Fast live-tap streaming feeds 200 ms slices straight into SpeechAnalyzer while keeping ambient at 3 s.
             let maximum: Double
             let silence: Double
-            if liveDictating {
+            if fastLive {
+                maximum = min(cachedChunkMaximumSeconds, 0.2)
+                silence = min(cachedChunkSilenceSeconds, 0.45)
+            } else if liveDictating {
                 maximum = min(cachedChunkMaximumSeconds, 1.5)
                 silence = min(cachedChunkSilenceSeconds, 0.5)
             } else if holding {
@@ -125,7 +136,7 @@ public final class ListeningTimeline: ObservableObject {
                 silenceSeconds: silence
             )
         }
-        return (cachedSilenceLevel, cachedScheduler)
+        return (cachedSilenceLevel, cachedScheduler, fastLive)
     }
 
     /// Audio received but not yet cut into a recognition chunk.
@@ -136,6 +147,7 @@ public final class ListeningTimeline: ObservableObject {
         invalidateSettingsCache()
         sessionID = UUID().uuidString; sessionStarted = start; ambientOffset = 0; activeSessionID = sessionID
         ambient = []; consecutiveSilentSamples = 0; heardSinceFlush = false; lastAmbientRowAt = nil
+        liveHeardSpeechSinceFinal = false; liveSilentSamplesSinceSpeech = 0
         if withAudio, settings.bool(JotDefaultsKey.keepAudioForSpeakerPass) { sessionAudio = SessionAudioFile(sessionID: sessionID, directory: sessionAudioDirectory) }
     }
 
@@ -148,13 +160,40 @@ public final class ListeningTimeline: ObservableObject {
             recordEvent(.audioGap, "Capture queue overflow discarded audio.", lostSeconds)
             // End attribution continuity rather than silently stitching across lost audio.
             ambientOffset += AudioClock.seconds(samples: ambient.count + dropped); ambient = []; heardSinceFlush = false
+            liveHeardSpeechSinceFinal = false; liveSilentSamplesSinceSpeech = 0
             sessionAudio?.appendSilence(samples: dropped)
             setNotice("Audio backlog overflow: a gap was recorded.")
             markDictationGap("Some microphone audio was lost before recognition. Saved dictation remains available to retry.")
         }
         if isListening() {
-            let (silenceLevel, scheduler) = currentTickSettings()
+            let (silenceLevel, scheduler, fastLive) = currentTickSettings()
             let quiet = rms < silenceLevel
+            if fastLive {
+                if !quiet {
+                    if !liveHeardSpeechSinceFinal, !ambient.isEmpty { flushAmbient(final: true) }
+                    liveHeardSpeechSinceFinal = true
+                    liveSilentSamplesSinceSpeech = 0
+                } else if liveHeardSpeechSinceFinal {
+                    liveSilentSamplesSinceSpeech += samples.count
+                }
+                ambient.append(contentsOf: samples)
+                sessionAudio?.append(samples)
+                if liveHeardSpeechSinceFinal && liveSilentSamplesSinceSpeech >= scheduler.silenceSamples {
+                    flushAmbient(final: true)
+                    return
+                }
+                if liveHeardSpeechSinceFinal {
+                    while ambient.count >= scheduler.maximumSamples {
+                        flushAmbient(sampleCount: scheduler.maximumSamples)
+                    }
+                } else if ambient.count >= AudioClock.samples(seconds: CaptureChunkScheduler.defaultMaximumSeconds) {
+                    // Stay quiet-efficient during silence before speech starts in a live tap.
+                    flushAmbient(sampleCount: ambient.count)
+                }
+                return
+            }
+            liveHeardSpeechSinceFinal = false
+            liveSilentSamplesSinceSpeech = 0
             // A quiet room has no sentence to deliver, so its audio waits for the hard limit instead of closing
             // a chunk every silence. Sound closes the quiet audio at once, so speech still starts a chunk of its own.
             if !quiet, !heardSinceFlush, !ambient.isEmpty { flushAmbient(final: true) }
@@ -201,6 +240,7 @@ public final class ListeningTimeline: ObservableObject {
         let samples = Array(ambient.prefix(count))
         ambient.removeFirst(count)
         if ambient.isEmpty { consecutiveSilentSamples = 0; heardSinceFlush = false }
+        if final { liveHeardSpeechSinceFinal = false; liveSilentSamplesSinceSpeech = 0 }
         let start = ambientOffset; ambientOffset += AudioClock.seconds(samples: samples.count)
         guard final || samples.count >= Self.minimumJobSamples else { return }
         // An empty final block only closes a recognition window; while the queue is full, its tail is closed already.
@@ -222,7 +262,7 @@ public final class ListeningTimeline: ObservableObject {
             return
         }
         transcriber.enqueue(AudioJob(sessionID: sessionID, startedAt: sessionStarted, offset: start, samples: samples, ticket: UUID(), isFinal: final,
-            keepsFillers: isDictating()))
+            keepsFillers: isDictating(), isLiveDictation: isLiveDictating()))
     }
 
     private func recordBacklogGapEnd(_ seconds: Double) {

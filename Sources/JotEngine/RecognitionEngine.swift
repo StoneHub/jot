@@ -13,6 +13,14 @@ public protocol RecognitionEngine: Sendable {
     func recognize(_ samples: [Float]) async throws -> [WordTiming]
 }
 
+/// Real-time text pushed from a streaming recognition engine during latched live-tap dictation.
+public enum LiveSpeechEmission: Sendable, Equatable {
+    /// Progressive hypothesis covering the current utterance up through `rangeEnd` (stream-local seconds).
+    case volatile(text: String, rangeEnd: Double)
+    /// Finalized text for the current utterance.
+    case final(text: String)
+}
+
 /// Optional streaming extension for engines that keep continuous acoustic and language context across consecutive
 /// `AudioJob`s instead of re-decoding overlapping windows. Returned `WordTiming` values are on the session clock.
 public protocol StreamingRecognitionEngine: RecognitionEngine {
@@ -22,6 +30,18 @@ public protocol StreamingRecognitionEngine: RecognitionEngine {
     /// returns any newly finalized words with session-clock times. When `isFinal` is true, flushes and closes the
     /// stream so every remaining word is returned.
     func stream(samples: [Float], sessionOffset: Double, isFinal: Bool) async throws -> [WordTiming]
+    /// Feeds samples with optional volatile fast-result streaming for live-tap dictation.
+    func stream(samples: [Float], sessionOffset: Double, isFinal: Bool, volatile: Bool) async throws -> [WordTiming]
+    /// Registers a main-actor handler that receives live volatile and finalized emissions as soon as the recognizer produces them.
+    func setLiveEmissionHandler(_ handler: (@MainActor @Sendable (LiveSpeechEmission) -> Void)?) async
     /// Cancels and discards any open stream (on session boundaries, audio discontinuities, errors, or unload).
     func resetStream() async
+}
+
+public extension StreamingRecognitionEngine {
+    func stream(samples: [Float], sessionOffset: Double, isFinal: Bool, volatile: Bool) async throws -> [WordTiming] {
+        try await stream(samples: samples, sessionOffset: sessionOffset, isFinal: isFinal)
+    }
+
+    func setLiveEmissionHandler(_ handler: (@MainActor @Sendable (LiveSpeechEmission) -> Void)?) async {}
 }

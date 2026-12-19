@@ -249,6 +249,7 @@ public actor SpeechPipeline {
     private let fixedEngine: (any RecognitionEngine)?
     private var managedEngine: (any RecognitionEngine)?
     private var loadedEngineChoice: RecognitionEngineChoice?
+    private var liveEmissionHandler: (@MainActor @Sendable (LiveSpeechEmission) -> Void)?
     private var activeEngine: (any RecognitionEngine)? { fixedEngine ?? managedEngine }
     /// Earliest session-clock time that may still have unfinalized words inside an open `StreamingRecognitionEngine`.
     private var streamUnfinalizedStart: Double?
@@ -298,6 +299,13 @@ public actor SpeechPipeline {
 
     internal var retainedProbabilityFrames: [Int: [Float]] { probabilities }
 
+    public func setLiveEmissionHandler(_ handler: (@MainActor @Sendable (LiveSpeechEmission) -> Void)?) async {
+        liveEmissionHandler = handler
+        if let streaming = activeEngine as? any StreamingRecognitionEngine {
+            await streaming.setLiveEmissionHandler(handler)
+        }
+    }
+
     public func prepare() async throws {
         if let fixedEngine {
             try await fixedEngine.load()
@@ -310,6 +318,9 @@ public actor SpeechPipeline {
                 loadedEngineChoice = desired
             }
             try await managedEngine?.load()
+        }
+        if let streaming = activeEngine as? any StreamingRecognitionEngine {
+            await streaming.setLiveEmissionHandler(liveEmissionHandler)
         }
         try Task.checkCancellation()
         if vad == nil { vad = try await VadManager() }
@@ -562,14 +573,21 @@ public actor SpeechPipeline {
             if job.isFinal { speechActivity.reset() }
             return SpeechOutput(transcripts: [], text: "", processingSeconds: Date().timeIntervalSince(begin), speechProbability: speechProbability)
         }
-        let shouldFinalize = job.isFinal || !heardSpeech
+        // During live-tap dictation, short 200 ms slices may span brief inter-word breaths; only finalize
+        // on explicit silence/stop (`job.isFinal`) so continuous acoustic context and volatile agreement stay intact.
+        let shouldFinalize = job.isLiveDictation ? job.isFinal : (job.isFinal || !heardSpeech)
         if streamUnfinalizedStart == nil, !job.samples.isEmpty {
             streamUnfinalizedStart = job.offset
         }
         try Task.checkCancellation()
         let words: [WordTiming]
         do {
-            words = try await engine.stream(samples: job.samples, sessionOffset: job.offset, isFinal: shouldFinalize)
+            words = try await engine.stream(
+                samples: job.samples,
+                sessionOffset: job.offset,
+                isFinal: shouldFinalize,
+                volatile: job.isLiveDictation
+            )
         } catch {
             await engine.resetStream()
             streamUnfinalizedStart = nil
