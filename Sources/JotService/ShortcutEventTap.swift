@@ -289,7 +289,13 @@ final class ShortcutEventTap: @unchecked Sendable {
         let result = tracker.handle(kind, keyCode: keyCode,
             modifiers: config.shortcut.keyCode == nil ? modifiers : unmodifiedFn,
             repeating: repeating, shortcut: config.shortcut, at: timestamp)
-        if pendingTyped && !result.consume { actions.append(.typed) }
+        let suppressesTyped: Bool
+        switch result.action {
+        case .submit: suppressesTyped = true
+        case .endLive: suppressesTyped = result.consume
+        default: suppressesTyped = false
+        }
+        if pendingTyped && !suppressesTyped { actions.append(.typed) }
         switch result.action {
         case .start: recording = true; actions.append(.start)
         case .latch: actions.append(.latch)

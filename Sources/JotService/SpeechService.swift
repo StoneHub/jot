@@ -30,6 +30,8 @@ public final class SpeechService: ObservableObject {
         }, submitKey: { [weak self] input, keyCode, modifiers in
             guard let self, !self.recording.isQuitting, !self.recording.isBlocked else { return }
             await self.dependencies.submitKey(input, keyCode, modifiers)
+        }, liveEnded: { [weak self] in
+            self?.pausedHold.release()
         }, now: dependencies.now,
         currentVocabulary: { [unowned self] in vocabulary }, shortcut: { [unowned self] in shortcut },
         canHold: { [unowned self] in canHoldDictation }, closeChunk: { [unowned self] in closeChunk() },

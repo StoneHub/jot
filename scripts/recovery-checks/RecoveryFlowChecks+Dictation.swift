@@ -116,7 +116,19 @@ extension RecoveryFlowChecks {
                      "Expected Return to replay once after tail delivery, got \(submittedKeys)")
         precondition(!service.dictation.isActive && !service.dictation.isLiveMode, "Live dictation should be inactive after Return")
 
-        // 2. Live streaming + Send click / focus change ends quietly with no error notice
+        // 2. Live tap with NO speech followed by Return must reset pending/busy state so the next dictation is not blocked (F1).
+        probe.delivered.removeAll()
+        submittedKeys.removeAll()
+        service.dictation.begin()
+        service.dictation.latch(eligibleAfter: 0)
+        service.dictation.endLive(submit: .init(keyCode: 36, modifiers: []))
+        await service.waitForRecoveryVerification()
+        precondition(probe.delivered.isEmpty, "No text should be delivered for silent live tap, got \(probe.delivered)")
+        precondition(submittedKeys.count == 1 && submittedKeys[0].0 == 36, "Silent live tap + Return must still replay Return")
+        precondition(!service.dictation.isActive && !service.dictation.isPending && !service.dictation.isLiveMode && !service.dictation.isBusy,
+                     "Silent live tap + Return left dictation stuck busy/pending")
+
+        // 3. Live streaming + Send click / focus change ends quietly with no error notice and retains trailing spoken tail (F3).
         probe.delivered.removeAll()
         submittedKeys.removeAll()
         service.dictation.begin()
@@ -125,12 +137,20 @@ extension RecoveryFlowChecks {
         service.ingestRecoveryVerification(samples: Array(repeating: Float(3), count: 24_000), at: probe.now)
         await service.waitForRecoveryVerification()
         precondition(probe.delivered == ["After click."], "Expected chunk to stream before click, got \(probe.delivered)")
+        // Speak a short tail and immediately click Send before it flushes.
+        probe.now += 0.5
+        service.ingestRecoveryVerification(samples: Array(repeating: Float(2), count: 8_000), at: probe.now)
         service.dictation.endLiveQuietly()
         await service.waitForRecoveryVerification()
+        precondition(probe.delivered == ["After click."], "Quiet stop must not type trailing text after Send click: \(probe.delivered)")
         precondition(service.notice.isEmpty, "Quiet live stop should not post an error notice: \(service.notice)")
         precondition(submittedKeys.isEmpty, "Quiet live stop must not replay Return")
-        precondition(!service.dictation.isActive && !service.dictation.isLiveMode, "Live dictation should be inactive after quiet stop")
-        print("PASS: live tap dictation streams chunks, flushes tail and replays Return without duplicates, and ends quietly on Send/focus change.")
+        precondition(service.dictation.currentAttempt?.text == "After click. Tail chunk."
+                     && service.dictation.currentAttempt?.state == .deliveryFailed,
+                     "Quiet stop should retain un-inserted trailing speech for review, got \(String(describing: service.dictation.currentAttempt))")
+        precondition(!service.dictation.isActive && !service.dictation.isPending && !service.dictation.isLiveMode,
+                     "Live dictation should be inactive after quiet stop")
+        print("PASS: live tap dictation streams chunks, handles silent Return cleanly, flushes tail and replays Return without duplicates, and ends quietly on Send/focus change while retaining trailing speech.")
     }
 
     /// A silence-bounded block recognized as only "Mm-hmm." while listening is not saved and is recorded as filler only. The same words are kept as the first chunk of continuing speech and when held as a dictation, and a block with any other word is kept. The setting turns the filter off.
