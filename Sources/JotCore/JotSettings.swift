@@ -44,14 +44,22 @@ public final class JotSettings: @unchecked Sendable {
     public static let listenMode = "listenMode"
     public static let listenQuietGap = "listenQuietGap"
     public static let listenLookbackMinutes = "listenLookbackMinutes"
-    /// Off unless turned on in Settings: each feature sends text to the custom model only after its own switch.
+    /// Multi-provider catalog JSON and per-feature routes (Settings → Providers). Keys live in Keychain (`ModelKeyStore`).
+    public static let providersConfig = "providersConfig"
+    public static let routeCleanup = "routeCleanup"
+    public static let routeTypoFix = "routeTypoFix"
+    public static let routeSuggestions = "routeSuggestions"
+    public static let routeNotes = "routeNotes"
+    public static let providerKeys = [providersConfig, routeCleanup, routeTypoFix, routeSuggestions, routeNotes]
+
+    /// Legacy single-slot custom-model keys, migrated once on startup into `providersConfig` and `route*`.
     public static let customModelForCleanup = "customModelForCleanup"
     public static let customModelForSuggestions = "customModelForSuggestions"
     public static let customModelForNotes = "customModelForNotes"
     public static let customModelFormat = "customModelFormat"
     public static let customModelEndpoint = "customModelEndpoint"
     public static let customModelName = "customModelName"
-    public static let customModelKeys = [customModelForCleanup, customModelForSuggestions, customModelForNotes, customModelFormat, customModelEndpoint, customModelName]
+    public static let legacyCustomModelKeys = [customModelForCleanup, customModelForSuggestions, customModelForNotes, customModelFormat, customModelEndpoint, customModelName]
     public static let revisionKey = "settingsRevision"
 
     /// The code defaults the definitions below point at, so each lives in the type that uses it.
@@ -96,12 +104,11 @@ public final class JotSettings: @unchecked Sendable {
         .init(key: phraseMinimumWords, kind: .int(phraseDefaults.minimumSentenceWords, range: 3...30, choices: nil), summary: "Words a finished sentence needs before it goes to cleanup on its own"),
         .init(key: cleanupMaximumTokens, kind: .int(1200, range: 300...4000, choices: nil), summary: "Most tokens the cleanup model may write per request"),
         .init(key: cleanupInstructions, kind: .text(defaultCleanupInstructions, maximumLength: 4000), summary: "Instructions the cleanup model follows"),
-        .init(key: customModelForCleanup, kind: .bool(false), summary: "Clean up with the custom model instead of Apple Intelligence; sends the text to its endpoint"),
-        .init(key: customModelForSuggestions, kind: .bool(false), summary: "Draft suggestions with the custom model instead of Apple Intelligence; sends the field and its context to its endpoint"),
-        .init(key: customModelForNotes, kind: .bool(false), summary: "Write session notes with the custom model instead of Apple Intelligence; sends the session's transcript to its endpoint"),
-        .init(key: customModelFormat, kind: .text(RemoteModelConfiguration.Format.openAICompatible.rawValue, maximumLength: 16), summary: "Custom model API: openai (OpenAI-compatible, such as Ollama or LM Studio) or anthropic"),
-        .init(key: customModelEndpoint, kind: .text("http://localhost:11434/v1", maximumLength: 512), summary: "Custom model base URL; plain http only for this Mac"),
-        .init(key: customModelName, kind: .text("llama3.2", maximumLength: 128), summary: "Custom model name the endpoint expects"),
+        .init(key: providersConfig, kind: .text("{}", maximumLength: 32_768), summary: "Configured LLM providers and CLI harnesses (JSON, without API keys)"),
+        .init(key: routeCleanup, kind: .text(ProviderEntry.appleID, maximumLength: 128), summary: "Provider ID used for dictation and live speech cleanup"),
+        .init(key: routeTypoFix, kind: .text(ProviderEntry.appleID, maximumLength: 128), summary: "Provider ID used for Fix typos"),
+        .init(key: routeSuggestions, kind: .text(ProviderEntry.appleID, maximumLength: 128), summary: "Provider ID used for double-tap suggestions"),
+        .init(key: routeNotes, kind: .text(ProviderEntry.appleID, maximumLength: 128), summary: "Provider ID used for session and meeting notes"),
     ]
 
     public let defaults: UserDefaults
@@ -119,6 +126,7 @@ public final class JotSettings: @unchecked Sendable {
         self.now = now
         self.calendar = calendar
         migrateTuningBlob()
+        migrateLegacyCustomModel()
         applyRevisions()
     }
 
@@ -167,10 +175,29 @@ public final class JotSettings: @unchecked Sendable {
         RecognitionEngineChoice(saved: text(Self.recognitionEngine))
     }
 
-    /// The custom model's endpoint, or nil when its format, URL or name is unusable. Its key lives in `ModelKeyStore`.
-    public var customModel: RemoteModelConfiguration? {
-        guard let format = RemoteModelConfiguration.Format(rawValue: text(Self.customModelFormat)) else { return nil }
-        return RemoteModelConfiguration(format: format, endpoint: text(Self.customModelEndpoint), model: text(Self.customModelName))
+    /// Configured providers in Settings → Providers.
+    public var providerCatalog: ProviderCatalog {
+        ProviderCatalog.decoded(from: text(Self.providersConfig))
+    }
+
+    /// Saves the provider catalog; matching the default removes the stored key.
+    public func setProviderCatalog(_ catalog: ProviderCatalog) {
+        let normalized = catalog.normalized()
+        if normalized == .default {
+            defaults.removeObject(forKey: Self.providersConfig)
+        } else {
+            try? set(Self.providersConfig, normalized.encodedJSON())
+        }
+    }
+
+    /// The routed provider ID for a feature (`apple` by default).
+    public func route(for feature: ChosenModel.Feature) -> String {
+        text(feature.routeKey)
+    }
+
+    public func setRoute(_ providerID: String, for feature: ChosenModel.Feature) {
+        let trimmed = providerID.trimmingCharacters(in: .whitespacesAndNewlines)
+        try? set(feature.routeKey, trimmed.isEmpty ? ProviderEntry.appleID : trimmed)
     }
 
     // MARK: Writing
@@ -291,6 +318,70 @@ public final class JotSettings: @unchecked Sendable {
             if let value = saved.hideFillerRows { set(Self.hideFillerRows, value) }
         }
         defaults.removeObject(forKey: JotDefaultsKey.transcriptionTuning)
+    }
+
+    /// Migrates legacy single-slot `customModel*` keys into `providersConfig` and per-feature routes without touching Keychain.
+    /// The migrated provider carries `legacyKeyAccount` so `ModelKeyStore.key(for:)` migrates the Keychain secret lazily on first use.
+    func migrateLegacyCustomModel() {
+        guard defaults.object(forKey: Self.providersConfig) == nil else { return }
+        guard Self.legacyCustomModelKeys.contains(where: { defaults.object(forKey: $0) != nil }) else { return }
+
+        let formatRaw = defaults.string(forKey: Self.customModelFormat) ?? RemoteModelConfiguration.Format.openAICompatible.rawValue
+        let format = RemoteModelConfiguration.Format(rawValue: formatRaw) ?? .openAICompatible
+        let endpoint = (defaults.string(forKey: Self.customModelEndpoint) ?? "http://localhost:11434/v1")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = (defaults.string(forKey: Self.customModelName) ?? "llama3.2")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let forCleanup = defaults.bool(forKey: Self.customModelForCleanup)
+        let forSuggestions = defaults.bool(forKey: Self.customModelForSuggestions)
+        let forNotes = defaults.bool(forKey: Self.customModelForNotes)
+
+        var catalog = ProviderCatalog.default
+        let host = URLComponents(string: endpoint)?.host?.lowercased() ?? ""
+        let port = URLComponents(string: endpoint)?.port
+        let migratedID: String
+
+        if format == .openAICompatible && host.contains("generativelanguage.googleapis.com") {
+            migratedID = ProviderEntry.geminiID
+            catalog.upsert(ProviderEntry(id: migratedID, kind: .gemini, enabled: true,
+                                         endpoint: endpoint, model: model, legacyKeyAccount: format.rawValue))
+        } else if format == .anthropic && (host.isEmpty || host == "api.anthropic.com") {
+            migratedID = ProviderEntry.anthropicID
+            catalog.upsert(ProviderEntry(id: migratedID, kind: .anthropic, enabled: true,
+                                         endpoint: endpoint, model: model, legacyKeyAccount: format.rawValue))
+        } else if format == .openAICompatible && host == "api.openai.com" {
+            migratedID = ProviderEntry.openAIID
+            catalog.upsert(ProviderEntry(id: migratedID, kind: .openAI, enabled: true,
+                                         endpoint: endpoint, model: model, legacyKeyAccount: format.rawValue))
+        } else {
+            migratedID = "custom-migrated"
+            let name = Self.inferredCustomProviderName(host: host, port: port)
+            let override: RemoteModelConfiguration.Format? = format == .anthropic ? .anthropic : nil
+            catalog.upsert(ProviderEntry.makeCustom(id: migratedID, name: name, endpoint: endpoint, model: model,
+                                                    enabled: true, formatOverride: override,
+                                                    legacyKeyAccount: format.rawValue))
+        }
+
+        setProviderCatalog(catalog)
+        if forCleanup {
+            setRoute(migratedID, for: .cleanup)
+            setRoute(migratedID, for: .typoFix)
+        }
+        if forSuggestions { setRoute(migratedID, for: .suggestions) }
+        if forNotes { setRoute(migratedID, for: .notes) }
+
+        for key in Self.legacyCustomModelKeys { defaults.removeObject(forKey: key) }
+    }
+
+    private static func inferredCustomProviderName(host: String, port: Int?) -> String {
+        switch port {
+        case 11434: return "Ollama"
+        case 1234: return "LM Studio"
+        case 8000: return "oMLX"
+        default:
+            if host.isEmpty || RemoteModelConfiguration.isLoopback(host) { return "Local HTTP" }
+            return host
+        }
     }
 
     /// Clears the keys listed for each revision newer than the one this install last ran.

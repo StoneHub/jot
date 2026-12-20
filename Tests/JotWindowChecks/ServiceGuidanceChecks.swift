@@ -83,6 +83,10 @@ struct ServiceGuidanceChecks {
             try await checkMenuFlyout(service)
             return
         }
+        if ProcessInfo.processInfo.environment["JOT_PROVIDERS_WINDOW_CHECKS"] == "1" {
+            try await checkProviders()
+            return
+        }
         let delegate = JotDelegate() // Not the NSApp delegate: applicationDidFinishLaunching is never called.
         let root = TranscriptView(service: service, library: service.library, setup: SetupFlow(), delegate: delegate)
         let host = NSHostingView(rootView: root)
@@ -686,5 +690,70 @@ struct ServiceGuidanceChecks {
         try capture.run()
         capture.waitUntilExit()
         guard capture.terminationStatus == 0 else { throw Failure.image }
+    }
+
+    @MainActor static func checkProviders() async throws {
+        final class MemorySuite: UserDefaults {
+            private var values: [String: Any] = [:]
+            override func object(forKey defaultName: String) -> Any? { values[defaultName] }
+            override func set(_ value: Any?, forKey defaultName: String) {
+                if let value { values[defaultName] = value } else { values.removeValue(forKey: defaultName) }
+            }
+            override func removeObject(forKey defaultName: String) { values.removeValue(forKey: defaultName) }
+        }
+        let settings = JotSettings(defaults: MemorySuite())
+        var catalog = ProviderCatalog.default
+        catalog.upsert(ProviderEntry(id: ProviderEntry.geminiID, kind: .gemini, enabled: true,
+                                     endpoint: "https://generativelanguage.googleapis.com/v1beta/openai",
+                                     model: "gemini-3.1-flash-lite"))
+        catalog.upsert(ProviderEntry.makeCustom(id: "custom-omlx", name: "oMLX Local",
+                                                endpoint: "http://127.0.0.1:8000/v1", model: "qwen3-4b", enabled: true))
+        catalog.upsert(ProviderEntry(id: ProviderEntry.claudeCLIID, kind: .claudeCLI, enabled: true, model: "claude-sonnet-4-6"))
+        settings.setProviderCatalog(catalog)
+        settings.setRoute(ProviderEntry.geminiID, for: .cleanup)
+        settings.setRoute(ProviderEntry.geminiID, for: .typoFix)
+        settings.setRoute(ProviderEntry.appleID, for: .suggestions)
+        settings.setRoute(ProviderEntry.claudeCLIID, for: .notes)
+
+        let service = SpeechService(dependencies: .init(
+            infer: { _, _, _ in fatalError("No inference in window checks") },
+            deliver: { _, _ in fatalError("No dictation delivery in window checks") },
+            now: Date.init,
+            intelligenceAvailability: { .available },
+            makeMicrophone: { ForbiddenMicrophone() },
+            availableInputs: { [] }, defaultInputUID: { nil },
+            prepareModels: { _ in fatalError("No model download in window checks") },
+            microphoneAuthorization: { .authorized },
+            requestMicrophoneAccess: { fatalError("No permission request in window checks") },
+            hasProviderKey: { $0.id == ProviderEntry.geminiID },
+            readProviderKey: { $0.id == ProviderEntry.geminiID ? "synthetic-key" : nil },
+            saveProviderKey: { _, _ in true },
+            removeProviderKey: { _ in true }),
+            settings: settings)
+        service.micPermission = .authorized
+        service.accessibilityGranted = true
+
+        let delegate = JotDelegate()
+        let root = TranscriptView(service: service, library: service.library, setup: SetupFlow(), delegate: delegate)
+            .preferredColorScheme(.dark)
+        let host = NSHostingView(rootView: root)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1020, height: 840),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.title = "Jot"
+        window.contentView = host
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        defer { window.orderOut(nil) }
+        await settle(window)
+
+        try press("nav-providers", in: host)
+        await settle(window)
+        for id in ["route-cleanup", "route-typoFix", "route-suggestions", "route-notes", "providers-add-custom"] {
+            try require(id, in: host, window: window, visible: true)
+        }
+        try snapshot(host, name: "providers-settings")
+        print("PASS: Providers settings view renders all routing pickers and provider controls cleanly.")
     }
 }
