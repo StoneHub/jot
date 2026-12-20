@@ -10,7 +10,7 @@ extension SpeechService {
         return TypoFixShortcutPreferences.effective(typoFixShortcut, others: [shortcut, suggestionShortcut])
     }
 
-    public var typoFixAvailability: CleanupAvailability { modelAvailability(.cleanup) }
+    public var typoFixAvailability: CleanupAvailability { modelAvailability(.typoFix) }
 
     /// Why a press cannot be taken right now, in the words the card shows.
     public var typoFixBlocker: String? {
@@ -41,11 +41,12 @@ extension SpeechService {
         typoFix.check { [weak self] in self?.suggestions.request() }
     }
 
-    /// The cleanup model would take the field's text off this Mac while suggestions keep it here, so a double-tap does not
+    /// Fix typos would take the field's text off this Mac while suggestions keep it here, so a double-tap does not
     /// check typos: asking for a suggestion should not send text further than the suggestion does.
     private var typoCheckSendsFurther: Bool {
-        let offMac = settings.customModel.map { !$0.isOnDevice } ?? false
-        return offMac && customModelForCleanup && !customModelForSuggestions
+        let typoOnDevice = ChosenModel(.typoFix, settings: settings).isOnDevice
+        let suggestionOnDevice = ChosenModel(.suggestions, settings: settings).isOnDevice
+        return !typoOnDevice && suggestionOnDevice
     }
 
     /// Tab on a ready card: the typo preview's when one shows, otherwise the suggestion's.
@@ -66,6 +67,7 @@ extension SpeechService {
         result["shortcut"] = typoFixShortcut.displayName
         result["listening"] = input.typoFixShortcut != nil && input.isEnabled
         result["availability"] = typoFixAvailability.rawValue
+        result["model"] = ChosenModel(.typoFix, settings: settings).displayName
         return result
     }
 }

@@ -29,6 +29,11 @@ public struct SpeechServiceDependencies: Sendable {
     public var requestMicrophoneAccess: @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) }
     /// The key that opens the history in Jot's directory; the app's comes from the login keychain.
     public var historyKey: @MainActor (URL) throws -> StoreKey = { try StoreKeyStore.keyForOpening(directory: $0) }
+    /// Provider API key operations; production uses the login Keychain (`ModelKeyStore`), while window checks inject memory-only closures.
+    public var hasProviderKey: @Sendable (ProviderEntry) -> Bool = { ModelKeyStore.hasKey(for: $0) }
+    public var readProviderKey: @Sendable (ProviderEntry) -> String? = { ModelKeyStore.key(for: $0) }
+    public var saveProviderKey: @Sendable (String, String) -> Bool = { ModelKeyStore.save($0, forProviderID: $1) }
+    public var removeProviderKey: @Sendable (String) -> Bool = { ModelKeyStore.remove(forProviderID: $0) }
     /// Directory where Jot keeps its lock, database, session audio, and tuning audio.
     public var dataDirectory: @MainActor () -> URL = { JotPaths.directory }
     /// Starts the local Unix socket server during `launch()`. Synthetic tests disable this so they never collide with a running Jot.
@@ -56,6 +61,10 @@ public struct SpeechServiceDependencies: Sendable {
         microphoneAuthorization: @escaping @MainActor () -> AVAuthorizationStatus = { AVCaptureDevice.authorizationStatus(for: .audio) },
         requestMicrophoneAccess: @escaping @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) },
         historyKey: @escaping @MainActor (URL) throws -> StoreKey = { try StoreKeyStore.keyForOpening(directory: $0) },
+        hasProviderKey: @escaping @Sendable (ProviderEntry) -> Bool = { ModelKeyStore.hasKey(for: $0) },
+        readProviderKey: @escaping @Sendable (ProviderEntry) -> String? = { ModelKeyStore.key(for: $0) },
+        saveProviderKey: @escaping @Sendable (String, String) -> Bool = { ModelKeyStore.save($0, forProviderID: $1) },
+        removeProviderKey: @escaping @Sendable (String) -> Bool = { ModelKeyStore.remove(forProviderID: $0) },
         dataDirectory: @escaping @MainActor () -> URL = { JotPaths.directory },
         startLocalServer: Bool = true
     ) {
@@ -74,6 +83,10 @@ public struct SpeechServiceDependencies: Sendable {
         self.microphoneAuthorization = microphoneAuthorization
         self.requestMicrophoneAccess = requestMicrophoneAccess
         self.historyKey = historyKey
+        self.hasProviderKey = hasProviderKey
+        self.readProviderKey = readProviderKey
+        self.saveProviderKey = saveProviderKey
+        self.removeProviderKey = removeProviderKey
         self.dataDirectory = dataDirectory
         self.startLocalServer = startLocalServer
     }

@@ -51,9 +51,9 @@ struct TranscriptView: View {
     @State private var copyReset: Task<Void, Never>?
 
     private enum Section: String, CaseIterable {
-        case live = "Live", dictations = "Dictations", sessions = "Sessions", people = "People", general = "General", vocabulary = "Vocabulary", models = "Models & updates", activity = "Activity", setup = "Setup"
-        /// The five under the Settings heading, drawn quieter than the places where transcripts live.
-        var isSetting: Bool { self == .general || self == .vocabulary || self == .models || self == .activity || self == .setup }
+        case live = "Live", dictations = "Dictations", sessions = "Sessions", people = "People", general = "General", providers = "Providers", vocabulary = "Vocabulary", models = "Models & updates", activity = "Activity", setup = "Setup"
+        /// The six under the Settings heading, drawn quieter than the places where transcripts live.
+        var isSetting: Bool { self == .general || self == .providers || self == .vocabulary || self == .models || self == .activity || self == .setup }
         /// Help for the page as a whole, behind the (i) beside its title.
         var info: String? {
             switch self {
@@ -71,6 +71,7 @@ struct TranscriptView: View {
             case .vocabulary: "character.book.closed"
             case .activity: "chart.xyaxis.line"
             case .general: "gearshape"
+            case .providers: "server.rack"
             case .models: "square.stack.3d.up"
             case .setup: "checklist"
             }
@@ -106,6 +107,7 @@ struct TranscriptView: View {
                     case .vocabulary: VocabularyView(service: service)
                     case .activity: activity
                     case .general: general
+                    case .providers: ProvidersSettings(service: service)
                     case .models: models
                     case .setup: SetupView(service: service, library: library, flow: setup, close: { section = .live })
                     }
@@ -197,6 +199,8 @@ struct TranscriptView: View {
                     dictationTools
                     dictationTools.labelStyle(.iconOnly)
                 }.layoutPriority(1)
+            } else if section == .providers {
+                AudioOnDeviceBadge()
             }
         }
     }
@@ -242,6 +246,7 @@ struct TranscriptView: View {
             .contentShape(RoundedRectangle(cornerRadius: JotTheme.Radius.panel))
             .modifier(NavigationSurface(selected: section == item))
         }.buttonStyle(.plain)
+        .accessibilityIdentifier("nav-\(item.rawValue.lowercased())")
     }
     /// A page's icon alone; its name shows on hover and to VoiceOver.
     private func railRow(_ item: Section) -> some View {

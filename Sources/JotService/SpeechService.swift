@@ -53,8 +53,8 @@ public final class SpeechService: ObservableObject {
         userVoice: { [weak self] in self?.speakers.userVoice },
         model: ChosenModel(.suggestions, settings: settings),
         notice: { [weak self] in self?.notice = $0 })
-    /// Fix typos uses the cleanup model and its custom-model switch: both only tidy the user's own text.
-    lazy var typoFix = TypoFixCoordinator(input: input, model: ChosenModel(.cleanup, settings: settings),
+    /// Fix typos uses its own provider route (defaulting to Apple Intelligence; migrated from legacy cleanup if previously enabled).
+    lazy var typoFix = TypoFixCoordinator(input: input, model: ChosenModel(.typoFix, settings: settings),
         countUsage: { [weak self] in self?.library.countUsage($0) },
         shortcutName: { [weak self] in self?.effectiveTypoFixShortcut?.displayName },
         suggestionGesture: { [weak self] in self?.micKeyDictates == true ? "double-tap 🎤" : "double-tap Fn" },

@@ -290,7 +290,7 @@ extension RecoveryFlowChecks {
         let settings = JotSettings(defaults: CoordinationMemoryDefaults())
         let recorder = CoordinationRecorder()
         let modelCalls = AtomicCounter()
-        let typoModel = ChosenModel(.cleanup, settings: settings, apple: SyntheticGenerationProvider { _ in
+        let typoModel = ChosenModel(.typoFix, settings: settings, apple: SyntheticGenerationProvider { _ in
             modelCalls.increment()
             return "I think the meeting"
         }, key: { _ in nil })

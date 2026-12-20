@@ -85,11 +85,19 @@ public enum UsageCounter: Sendable, Hashable, CaseIterable {
             case .customModelForNotes: return JotSettings.customModelForNotes
             }
         }
+        public func isEnabled(in settings: JotSettings) -> Bool {
+            switch self {
+            case .customModelForCleanup: return settings.route(for: .cleanup) != ProviderEntry.appleID
+            case .customModelForSuggestions: return settings.route(for: .suggestions) != ProviderEntry.appleID
+            case .customModelForNotes: return settings.route(for: .notes) != ProviderEntry.appleID
+            default: return settings.bool(settingKey)
+            }
+        }
     }
 
     /// The features on in `settings`, one counter each.
     public static func features(in settings: JotSettings) -> [UsageCounter] {
-        Feature.allCases.filter { settings.bool($0.settingKey) }.map(UsageCounter.feature)
+        Feature.allCases.filter { $0.isEnabled(in: settings) }.map(UsageCounter.feature)
     }
 
     public enum MeetingLength: String, Sendable, CaseIterable {

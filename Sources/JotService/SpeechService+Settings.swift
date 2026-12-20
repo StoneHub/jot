@@ -31,7 +31,7 @@ extension SpeechService {
             if !keepAudioForSpeakerPass { timeline.discardSessionAudio() }
         case JotSettings.speakerConfidence, JotSettings.minimumSpeakerTurn, JotSettings.hideFillerRows:
             library.refreshHistory()
-        case let changed where JotSettings.customModelKeys.contains(changed):
+        case let changed where JotSettings.providerKeys.contains(changed):
             refreshCapabilities()
             suggestions.dismiss(action: .settingsChanged)
             typoFix.stop()
@@ -77,29 +77,112 @@ extension SpeechService {
     }
     public var suggestionAvailability: CleanupAvailability { modelAvailability(.suggestions) }
 
-    public var customModelForCleanup: Bool {
-        get { settings.bool(JotSettings.customModelForCleanup) }
-        set { save(JotSettings.customModelForCleanup, newValue) }
+    public var providerCatalog: ProviderCatalog {
+        get { settings.providerCatalog }
+        set {
+            settings.setProviderCatalog(newValue)
+            settingChanged(JotSettings.providersConfig)
+        }
     }
-    public var customModelForSuggestions: Bool {
-        get { settings.bool(JotSettings.customModelForSuggestions) }
-        set { save(JotSettings.customModelForSuggestions, newValue) }
+
+    public func route(for feature: ChosenModel.Feature) -> String {
+        settings.route(for: feature)
     }
-    public var customModelForNotes: Bool {
-        get { settings.bool(JotSettings.customModelForNotes) }
-        set { save(JotSettings.customModelForNotes, newValue) }
+
+    public func setRoute(_ providerID: String, for feature: ChosenModel.Feature) {
+        settings.setRoute(providerID, for: feature)
+        settingChanged(feature.routeKey)
     }
-    public var customModelFormat: RemoteModelConfiguration.Format {
-        get { RemoteModelConfiguration.Format(rawValue: settings.text(JotSettings.customModelFormat)) ?? .openAICompatible }
-        set { saveText(JotSettings.customModelFormat, newValue.rawValue) }
+
+    /// Updates a provider entry. Disabling a provider resets any feature routes pointing to it back to Apple Intelligence.
+    public func updateProvider(_ entry: ProviderEntry) {
+        var catalog = settings.providerCatalog
+        catalog.upsert(entry)
+        settings.setProviderCatalog(catalog)
+        if !entry.enabled {
+            resetRoutesPointing(to: entry.id)
+        }
+        settingChanged(JotSettings.providersConfig)
     }
-    public var customModelEndpoint: String {
-        get { settings.text(JotSettings.customModelEndpoint) }
-        set { saveText(JotSettings.customModelEndpoint, newValue) }
+
+    /// Adds a new custom OpenAI-compatible HTTP endpoint and returns its created entry.
+    @discardableResult
+    public func addCustomProvider(name: String = "Local HTTP",
+                                  endpoint: String = "http://localhost:11434/v1",
+                                  model: String = "llama3.2") -> ProviderEntry {
+        var catalog = settings.providerCatalog
+        let entry = ProviderEntry.makeCustom(name: name, endpoint: endpoint, model: model, enabled: true)
+        catalog.upsert(entry)
+        settings.setProviderCatalog(catalog)
+        settingChanged(JotSettings.providersConfig)
+        return entry
     }
-    public var customModelName: String {
-        get { settings.text(JotSettings.customModelName) }
-        set { saveText(JotSettings.customModelName, newValue) }
+
+    /// Removes a custom endpoint, clears its Keychain key, and resets any feature routes pointing to it back to Apple Intelligence.
+    public func removeCustomProvider(id: String) {
+        var catalog = settings.providerCatalog
+        catalog.removeCustom(id: id)
+        _ = dependencies.removeProviderKey(id)
+        settings.setProviderCatalog(catalog)
+        resetRoutesPointing(to: id)
+        settingChanged(JotSettings.providersConfig)
+    }
+
+    public func hasAPIKey(for entry: ProviderEntry) -> Bool {
+        dependencies.hasProviderKey(entry)
+    }
+
+    public func apiKey(for entry: ProviderEntry) -> String? {
+        dependencies.readProviderKey(entry)
+    }
+
+    public func saveAPIKey(_ key: String, forProviderID id: String) {
+        _ = dependencies.saveProviderKey(key, id)
+    }
+
+    public func removeAPIKey(forProviderID id: String) {
+        _ = dependencies.removeProviderKey(id)
+    }
+
+    /// The provider entry currently routed for `feature` (falls back to Apple Intelligence if missing).
+    public func routedProvider(for feature: ChosenModel.Feature) -> ProviderEntry {
+        let id = settings.route(for: feature)
+        return settings.providerCatalog.entry(id: id)
+            ?? settings.providerCatalog.entry(id: ProviderEntry.appleID)
+            ?? ProviderEntry(id: ProviderEntry.appleID, kind: .appleIntelligence, enabled: true)
+    }
+
+    public func usesCustomModel(for feature: ChosenModel.Feature) -> Bool {
+        settings.route(for: feature) != ProviderEntry.appleID
+    }
+
+    /// Concise description of where a feature's text is sent, for General Settings info popovers.
+    public func providerDestinationSummary(for feature: ChosenModel.Feature) -> String {
+        let model = ChosenModel(feature, settings: settings)
+        guard model.usesCustomModel else { return "Runs on this Mac with Apple Intelligence." }
+        guard let entry = model.selectedEntry, entry.enabled else {
+            return "Configure the selected provider in Settings → Providers."
+        }
+        switch entry.kind {
+        case .appleIntelligence:
+            return "Runs on this Mac with Apple Intelligence."
+        case .gemini, .anthropic, .openAI, .customOpenAI:
+            guard let configuration = entry.remoteConfiguration else {
+                return "Set an endpoint and model name in Settings → Providers."
+            }
+            if configuration.isOnDevice {
+                return "Text goes to \(entry.trimmedName) on this Mac (\(entry.trimmedModel))."
+            }
+            return "Text is sent to \(configuration.requestURL.host ?? entry.trimmedName) (\(entry.trimmedModel))."
+        case .claudeCLI, .codexCLI, .piCLI:
+            return "Runs via local \(entry.trimmedName) (\(entry.kind.cliCommandTag ?? ""))."
+        }
+    }
+
+    private func resetRoutesPointing(to providerID: String) {
+        for feature in ChosenModel.Feature.allCases where settings.route(for: feature) == providerID {
+            settings.setRoute(ProviderEntry.appleID, for: feature)
+        }
     }
     /// Blank or oversized text is refused, so the field shows the saved value again.
     private func saveText(_ key: String, _ value: String) {
