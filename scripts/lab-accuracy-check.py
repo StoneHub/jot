@@ -7,8 +7,11 @@ The baseline's scores are cached per commit and set in `work/lab-baselines/`, so
 A baseline from before `jot lab --set` existed cannot score a set: the head is then scored on its own, the report says
 NO BASELINE and the exit code is 3, which `local-pr-check` shows as the gate being unavailable rather than failed.
 Lab output folders go to the temporary directory (the lab refuses to write inside a git checkout) and only
-`set-scores.json`, numbers, is kept. `local-pr-check` runs this for recognition, speaker and cleanup changes when
-`JOT_LAB_SET` or `--lab-set` names a set.
+`set-scores.json`, numbers, is kept. Both sides clean up with Apple's on-device model, never the remote one the app may
+use: a fresh `jot-lab` asking the Keychain for that model's key stops at a prompt and looks like a regression. A baseline
+from before `jot lab --on-device` cannot do that, so both sides are then scored without cleanup. `local-pr-check` runs
+this for recognition, speaker and cleanup changes, with the set `JOT_LAB_SET` or `--lab-set` names, or else the synthetic
+set at `~/Documents/jot-lab/sets/synthetic`.
 """
 import argparse
 import hashlib
@@ -26,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 DERIVED = 'build/DerivedData.noindex'
 SET_SUPPORT = ('Sources/JotLabCore/LabSet.swift', 'Sources/JotCore/LabSet.swift')  # present in every commit whose jot-lab accepts --set
 NO_BASELINE = 3
+NO_CLEANUP = [{'name': 'current', 'settings': {'cleanUpTranscriptions': False}}]
 
 
 def load_compare():
@@ -56,6 +60,14 @@ def can_score_sets(sha, cwd):
     return False
 
 
+def cleans_up_on_device(sha, cwd):
+    """Whether `jot-lab` at `sha` accepts `--on-device`."""
+    try:
+        return '"--on-device"' in git('show', f'{sha}:Sources/JotLab/main.swift', cwd=cwd)
+    except subprocess.CalledProcessError:
+        return False
+
+
 def set_fingerprint(folder):
     """The manifest and each file's size: a changed set means a new baseline run."""
     digest = hashlib.sha256((folder / 'set.json').read_bytes())
@@ -82,13 +94,15 @@ def build_lab(tree, log):
     return tree / DERIVED / 'Build/Products/Debug/jot-lab'
 
 
-def run_set(binary, set_folder, variants=None):
+def run_set(binary, set_folder, variants=None, on_device=False):
     """Run the set in a temporary folder outside any checkout and return the scores; the transcripts are deleted."""
     with tempfile.TemporaryDirectory(prefix='jot-lab-accuracy-') as scratch:
         out = Path(scratch) / 'run'
         command = [str(binary), '--set', str(set_folder), '--out', str(out)]
         if variants:
             command += ['--variants', str(variants)]
+        if on_device:
+            command.append('--on-device')
         result = subprocess.run(command)
         if result.returncode != 0:
             raise SystemExit(f'jot-lab exited {result.returncode} on {set_folder}.')
@@ -108,15 +122,16 @@ def baseline_worktree(root, sha):
     return tree
 
 
-def baseline_scores(root, sha, set_folder, fingerprint, variants, refresh=False):
-    cache = root / 'work' / 'lab-baselines' / f'{sha}-{fingerprint}.json'
+def baseline_scores(root, sha, set_folder, fingerprint, variants, refresh=False, on_device=False):
+    cleanup = 'on-device' if on_device else 'no-cleanup'
+    cache = root / 'work' / 'lab-baselines' / f'{sha}-{fingerprint}-{cleanup}.json'
     if cache.exists() and not refresh:
         print(f'Baseline {sha[:7]}: cached scores in {cache}', flush=True)
         return json.loads(cache.read_text())
     print(f'Baseline {sha[:7]}: building jot-lab and scoring the set (cached afterwards)…', flush=True)
     tree = baseline_worktree(root, sha)
     binary = build_lab(tree, root / 'work' / 'lab-baselines' / f'{sha}-build.log')
-    scores = run_set(binary, set_folder, variants)
+    scores = run_set(binary, set_folder, variants, on_device)
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(scores, indent=2, sort_keys=True) + '\n')
     return scores
@@ -152,13 +167,18 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
     variants = args.variants.resolve() if args.variants else None
     comparable = can_score_sets(baseline, tree)
+    on_device = not comparable or cleans_up_on_device(baseline, tree)
+    if not on_device and not variants:
+        print(f'Baseline {baseline[:7]} predates `jot lab --on-device`; scoring both sides without cleanup.', flush=True)
+        variants = out / 'no-cleanup.json'
+        variants.write_text(json.dumps(NO_CLEANUP))
     if comparable:
-        before = baseline_scores(root, baseline, set_folder, fingerprint, variants, args.refresh_baseline)
+        before = baseline_scores(root, baseline, set_folder, fingerprint, variants, args.refresh_baseline, on_device)
     else:
         print(f'Baseline {baseline[:7]} predates `jot lab --set`; scoring this checkout on its own, nothing to compare.', flush=True)
     binary = args.candidate_binary or build_lab(tree, out / 'build.log')
     print(f'Candidate {head[:7]}: scoring the set…', flush=True)
-    after = run_set(binary, set_folder, variants)
+    after = run_set(binary, set_folder, variants, on_device)
     (out / 'candidate-scores.json').write_text(json.dumps(after, indent=2, sort_keys=True) + '\n')
     tolerances = dict(wer_rise=args.max_wer_rise, speaker_drop=args.max_speaker_drop, cpu_rise=args.max_cpu_rise)
     if comparable:

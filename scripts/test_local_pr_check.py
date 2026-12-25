@@ -28,6 +28,19 @@ class PlanTests(unittest.TestCase):
     def plan(self, files, **options):
         return check.plan(files, self.head_files, 'base', 'head', **options)
 
+    def test_the_lab_set_defaults_to_the_synthetic_one_on_disk(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {'HOME': home}):
+            os.environ.pop('JOT_LAB_SET', None)
+            self.assertIsNone(check.default_lab_set())
+            synthetic = Path(home) / 'Documents/jot-lab/sets/synthetic'
+            synthetic.mkdir(parents=True)
+            (synthetic / 'set.json').write_text('{}')
+            self.assertEqual(check.default_lab_set(), str(synthetic))
+            os.environ['JOT_LAB_SET'] = '/sets/mine'
+            self.assertEqual(check.default_lab_set(), '/sets/mine')
+            os.environ['JOT_LAB_SET'] = ''
+            self.assertIsNone(check.default_lab_set())
+
     def test_documentation_needs_only_portable_checks(self):
         gates = self.plan(['docs/PLAN.md', 'README.md'])
         self.assertEqual(names(gates), ['portable'])
@@ -360,7 +373,7 @@ class WorktreeTests(unittest.TestCase):
             os.chdir(self.clone)
             with ExitStack() as stack:
                 stack.enter_context(patch.dict(os.environ))
-                os.environ.pop('JOT_LAB_SET', None)      # the machine's lab set must not change what a simulated run plans
+                os.environ['JOT_LAB_SET'] = ''           # the machine's lab set must not change what a simulated run plans
                 stack.enter_context(patch.object(check, 'gh_pr', return_value=info))
                 stack.enter_context(patch.object(check, 'machine', return_value='Simulated test environment'))
                 stack.enter_context(patch.object(check.platform, 'system', return_value=system))
