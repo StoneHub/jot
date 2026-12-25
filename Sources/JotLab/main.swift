@@ -3,19 +3,22 @@ import JotCore
 import JotLabCore
 
 /// `jot-lab <audio> --variants <file> --out <dir> [--captions <file>]`, or `jot-lab --set <folder> --out <dir> [--variants <file>]`,
-/// launched by `jot lab`.
+/// launched by `jot lab`. `--on-device` cleans up with Apple's model whatever the app uses, so the run needs no API key or Keychain.
 @MainActor
 func labMain() async -> Int32 {
-    let usage = "Use: jot lab <audio> --variants <file.json> --out <dir> [--captions <file.srt|.vtt>]\n"
-        + "     jot lab --set <folder> --out <dir> [--variants <file.json>]"
+    let usage = "Use: jot lab <audio> --variants <file.json> --out <dir> [--captions <file.srt|.vtt>] [--on-device]\n"
+        + "     jot lab --set <folder> --out <dir> [--variants <file.json>] [--on-device]"
     var arguments = Array(CommandLine.arguments.dropFirst())
     var options: [String: String] = [:]
     var positional: [String] = []
+    var onDevice = false
     while !arguments.isEmpty {
         let argument = arguments.removeFirst()
         if ["--variants", "--out", "--captions", "--set"].contains(argument) {
             guard !arguments.isEmpty else { return fail(usage) }
             options[argument] = arguments.removeFirst()
+        } else if argument == "--on-device" {
+            onDevice = true
         } else if argument.hasPrefix("--") {
             return fail("Unknown option \(argument). \(usage)")
         } else {
@@ -33,7 +36,7 @@ func labMain() async -> Int32 {
         defer { interrupts.forEach { $0.cancel() } }
         if let setPath = options["--set"] {
             guard positional.isEmpty, options["--captions"] == nil else { return fail(usage) }
-            try await runSet(folder: url(setPath), variantsPath: options["--variants"].map(url), output: output, scratch: scratch)
+            try await runSet(folder: url(setPath), variantsPath: options["--variants"].map(url), output: output, scratch: scratch, onDevice: onDevice)
             return 0
         }
         guard positional.count == 1, let variantsPath = options["--variants"] else { return fail(usage) }
@@ -42,7 +45,7 @@ func labMain() async -> Int32 {
         let variants = try LabVariant.parse(Data(contentsOf: url(variantsPath)))
         let captions = try options["--captions"].map { try LabCaptions.parse(String(contentsOf: url($0), encoding: .utf8)) }
         try prepareOutput(output)
-        _ = try await runRecording(audio, variants: variants, captions: captions, output: output, scratch: scratch)
+        _ = try await runRecording(audio, variants: variants, captions: captions, output: output, scratch: scratch, onDevice: onDevice)
         print("Wrote \(output.appendingPathComponent("report.html").path) and variants.json.")
         return 0
     } catch {
@@ -52,10 +55,10 @@ func labMain() async -> Int32 {
 
 /// One recording through the lab: `variants.json` and `report.html` in `output`, one summary line per variant.
 @MainActor
-func runRecording(_ audio: URL, variants: [LabVariant], captions: [LabCaptions.Cue]?, output: URL, scratch: URL) async throws -> [LabVariantResult] {
+func runRecording(_ audio: URL, variants: [LabVariant], captions: [LabCaptions.Cue]?, output: URL, scratch: URL, onDevice: Bool) async throws -> [LabVariantResult] {
     let readableAudio = try resolveAudio(audio, scratch: scratch)
     let lab = TuningLab(audio: readableAudio, variants: variants, captions: captions, scratch: scratch,
-        base: UserDefaults(suiteName: "space.jot.app"), log: { print($0); fflush(stdout) })
+        base: UserDefaults(suiteName: "space.jot.app"), onDevice: onDevice, log: { print($0); fflush(stdout) })
     let results = try await lab.run()
     try LabReport.json(results).write(to: output.appendingPathComponent("variants.json"))
     try LabReport.html(audioName: audio.lastPathComponent, variants: results).write(to: output.appendingPathComponent("report.html"), atomically: true, encoding: .utf8)
@@ -72,7 +75,7 @@ func runRecording(_ audio: URL, variants: [LabVariant], captions: [LabCaptions.C
 /// Every item of a set, each into its own folder under `output`, then `set-scores.json` and `set-report.md` with the
 /// numbers only, so those two can leave the Mac while the transcripts stay in the item folders.
 @MainActor
-func runSet(folder: URL, variantsPath: URL?, output: URL, scratch: URL) async throws {
+func runSet(folder: URL, variantsPath: URL?, output: URL, scratch: URL, onDevice: Bool) async throws {
     let set = try LabSet.load(folder)
     let variants = try variantsPath.map { try LabVariant.parse(Data(contentsOf: $0)) } ?? [LabVariant(name: "current", settings: [:])]
     try prepareOutput(output)
@@ -82,7 +85,7 @@ func runSet(folder: URL, variantsPath: URL?, output: URL, scratch: URL) async th
         let captions = try LabCaptions.parse(String(contentsOf: set.captions(item, in: folder), encoding: .utf8))
         let itemOutput = output.appendingPathComponent(item.name, isDirectory: true)
         try FileManager.default.createDirectory(at: itemOutput, withIntermediateDirectories: true)
-        let results = try await runRecording(set.audio(item, in: folder), variants: variants, captions: captions, output: itemOutput, scratch: scratch)
+        let results = try await runRecording(set.audio(item, in: folder), variants: variants, captions: captions, output: itemOutput, scratch: scratch, onDevice: onDevice)
         let scored = try LabSetScores.Item(name: item.name, results: results)
         items.append(scored)
     }

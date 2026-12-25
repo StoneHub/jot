@@ -101,6 +101,14 @@ def needs_recovery(files):
     return touches((path for path in files if path not in PRESENTATION_FILES), RECOVERY_TRIGGERS + ('Sources/Jot/',))
 
 
+def default_lab_set():
+    """$JOT_LAB_SET, or the synthetic set where docs/TUNING.md makes it; an empty $JOT_LAB_SET means no set."""
+    if 'JOT_LAB_SET' in os.environ:
+        return os.environ['JOT_LAB_SET'] or None
+    synthetic = Path.home() / 'Documents/jot-lab/sets/synthetic'
+    return str(synthetic) if (synthetic / 'set.json').is_file() else None
+
+
 def plan(files, head_files, merge_base, head, filters=(), everything=False, skip=(), lab_set=None):
     """Choose the gates this diff needs. `head_files` lists the checked-out tree, to find optional checks."""
     python = sys.executable or 'python3'
@@ -457,8 +465,8 @@ def main(argv=None):
                         help='run only `swift test --filter TEST`; repeatable; --all selects the full suite instead')
     parser.add_argument('--all', action='store_true', help='run every gate whatever the diff touches')
     parser.add_argument('--skip', action='append', default=[], choices=GATES + (ACCURACY_GATE,), help='skip a gate (verdict INCOMPLETE)')
-    parser.add_argument('--lab-set', default=os.environ.get('JOT_LAB_SET'),
-                        help='lab set folder for the accuracy gate (default $JOT_LAB_SET; see docs/TUNING.md)')
+    parser.add_argument('--lab-set', default=default_lab_set(),
+                        help='lab set folder for the accuracy gate (default $JOT_LAB_SET, else ~/Documents/jot-lab/sets/synthetic if it exists; see docs/TUNING.md)')
     parser.add_argument('--dry-run', action='store_true', help='print the plan without running it')
     parser.add_argument('--post', action='store_true', help='post the report as a PR comment and its verdict as the jot/local-pr-check status with gh')
     parser.add_argument('--publish-status', action='store_true',

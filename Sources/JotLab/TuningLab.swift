@@ -17,6 +17,8 @@ struct TuningLab {
     let scratch: URL
     /// The settings each variant starts from: the app's current values, read and never written.
     let base: UserDefaults?
+    /// Cleanup uses Apple's on-device model whatever the app routes it to.
+    let onDevice: Bool
     let log: (String) -> Void
 
     func run() async throws -> [LabVariantResult] {
@@ -32,7 +34,7 @@ struct TuningLab {
         log(String(format: "Speaker pass: %d speakers in %.1f s (%.1f CPU s).", Set(pass.segments.map(\.speaker)).count, pass.processingSeconds, passCPU))
         var results: [LabVariantResult] = []
         for (number, group) in runs.enumerated() {
-            let settings = try LabSettings(base: base, variant: group[0])
+            let settings = try LabSettings(base: base, variant: group[0], onDevice: onDevice)
             log("Run \(number + 1): recognizing for \(group.map(\.name).joined(separator: ", "))…")
             let cpuBefore = processCPUSeconds()
             let recognized = try await recognize(samples, settings: settings.value)
@@ -144,7 +146,7 @@ struct LabSettings {
     let value: JotSettings
     private let base: UserDefaults?
 
-    init(base: UserDefaults?, variant: LabVariant) throws {
+    init(base: UserDefaults?, variant: LabVariant, onDevice: Bool) throws {
         self.base = base
         let defaults = MemoryDefaults()
         // The revision too, so the copy is not treated as an install that predates the app's setting resets.
@@ -152,6 +154,7 @@ struct LabSettings {
             if let saved = base?.object(forKey: key) { defaults.set(saved, forKey: key) }
         }
         value = JotSettings(defaults: defaults)
+        if onDevice { defaults.set(ProviderEntry.appleID, forKey: JotSettings.routeCleanup) }
         try variant.recognitionSettings.apply(to: value)
     }
 

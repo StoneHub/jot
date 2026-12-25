@@ -45,6 +45,8 @@ class GateTests(unittest.TestCase):
         self.baseline_deletions = 5
         self.candidate_deletions = 5
         self.baseline_scores_sets = True
+        self.baseline_on_device = True
+        self.commands = []
         self.builds = []
         self.runs = []
 
@@ -69,6 +71,8 @@ class GateTests(unittest.TestCase):
             if self.baseline_scores_sets:
                 return ''
             raise subprocess.CalledProcessError(1, command)
+        if command == ['git', 'show', f'{BASE}:Sources/JotLab/main.swift']:
+            return 'argument == "--on-device"' if self.baseline_on_device else 'let usage = ""'
         raise AssertionError(command)
 
     def fake_run(self, command, **kwargs):
@@ -78,6 +82,7 @@ class GateTests(unittest.TestCase):
         if command[1] == '--set':
             binary = Path(command[0])
             self.runs.append(binary)
+            self.commands.append(command)
             out = Path(command[command.index('--out') + 1])
             out.mkdir(parents=True)
             baseline = 'lab-baseline' in binary.parts
@@ -105,6 +110,23 @@ class GateTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.builds, [self.root], 'the cached baseline is reused')
         self.assertEqual(len(self.runs), 1)
+
+    def test_both_sides_clean_up_on_device(self):
+        self.run_gate()
+        self.assertEqual([command[-1] for command in self.commands], ['--on-device'] * 2)
+        self.assertFalse(any('--variants' in command for command in self.commands))
+
+    def test_a_baseline_from_before_on_device_scores_both_sides_without_cleanup(self):
+        self.baseline_on_device = False
+        code, output = self.run_gate()
+        self.assertEqual(code, 0)
+        self.assertIn('scoring both sides without cleanup', output)
+        self.assertEqual(len(self.commands), 2)
+        for command in self.commands:
+            self.assertNotIn('--on-device', command)
+            variants = json.loads(Path(command[command.index('--variants') + 1]).read_text())
+            self.assertEqual(variants, [{'name': 'current', 'settings': {'cleanUpTranscriptions': False}}])
+        self.assertEqual(len(list((self.root / 'work/lab-baselines').glob(f'{BASE}-*-no-cleanup.json'))), 1)
 
     def test_a_regression_fails_with_the_table(self):
         self.candidate_deletions = 9
