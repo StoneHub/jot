@@ -179,38 +179,11 @@ final class AppUpdater: ObservableObject {
     /// The running app cannot replace itself, so a detached shell script does the swap after this process exits.
     private func swap(_ bundle: URL, staging: URL) throws {
         let script = staging.appending(path: "swap.sh")
-        let text = """
-        #!/bin/sh
-        pid="$1"; new="$2"; previous="$3"; log="$4"; target="\(Self.installPath)"
-        note() { echo "$(date '+%Y-%m-%dT%H:%M:%S') swap: $1" >> "$log"; }
-        while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
-        note "app pid $pid exited"
-        if [ -e "$target" ]; then
-            mv "$target" "$previous" || { note "could not move the current app aside; relaunching it"; open "$target"; exit 1; }
-            note "moved current app to $previous"
-        fi
-        if mv "$new" "$target"; then
-            if codesign --verify --deep --strict "$target" 2>>"$log"; then
-                note "installed new app at $target"
-            else
-                note "new app failed the signature check; restoring the previous app"
-                mv "$target" "$previous.rejected" && [ -e "$previous" ] && mv "$previous" "$target"
-            fi
-        else
-            note "could not move the new app into place; restoring the previous app"
-            [ -e "$previous" ] && mv "$previous" "$target"
-        fi
-        open "$target" && note "launched $target"
-        # One Jot on disk: the copy kept for rollback goes once the new app has launched.
-        [ -e "$previous" ] && rm -rf "$previous" && note "removed the previous app"
-        # The staging folder holds the zip, this script and any rejected app; keep it only if no app is in place.
-        [ -e "$target" ] && rm -rf "$(dirname "$new")" && note "removed the staging folder"
-        """
-        try text.write(to: script, atomically: true, encoding: .utf8)
+        try UpdateSwap.script.write(to: script, atomically: true, encoding: .utf8)
         let previous = staging.appending(path: "Jot-previous.app")
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = [script.path, String(ProcessInfo.processInfo.processIdentifier), bundle.path, previous.path, Self.logURL.path]
+        process.arguments = [script.path, String(ProcessInfo.processInfo.processIdentifier), bundle.path, previous.path, Self.logURL.path, Self.installPath]
         process.standardInput = FileHandle.nullDevice; process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
         try process.run()
         log("swap script started (pid \(process.processIdentifier)); quitting so it can replace \(Self.installPath)")

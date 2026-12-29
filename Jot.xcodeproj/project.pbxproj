@@ -170,6 +170,7 @@
 		6BC099524BE768C1BE3299DB /* DemoMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = 686261E285DAA4DA032338FC /* DemoMode.swift */; };
 		6BEF53FE913C52D879011159 /* SessionLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B9B80B2C9B0591D802C8DD8 /* SessionLibrary.swift */; };
 		6C90A1DD9BB31EBC7165639F /* PhraseCleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82F2EA91CC53C86941193E3C /* PhraseCleanup.swift */; };
+		6E446A8F4DA7A58B3B629E6A /* UpdateSwap.swift in Sources */ = {isa = PBXBuildFile; fileRef = BACB7621A7956E6F58FDEA16 /* UpdateSwap.swift */; };
 		6F51C3CA40D9FBAE1F94A4E1 /* SpeechService+Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2EC08744ABBC0ECBAC9202B1 /* SpeechService+Settings.swift */; };
 		6F59DFF89DE7ACA8B84268B1 /* TranscriptChange.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6B2DDDBD81F039F2F6295A6 /* TranscriptChange.swift */; };
 		6F6AFCF5F313C08DE94D202C /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = CF8E8E7D8E656AB679CA76DA /* LICENSE */; };
@@ -815,6 +816,7 @@
 		BA59C334CE5EAA5B8EBDDF66 /* RecoveryFlowChecks+CPUReadout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "RecoveryFlowChecks+CPUReadout.swift"; sourceTree = "<group>"; };
 		BA7C3827FC6E3D992F70418F /* InfoButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InfoButton.swift; sourceTree = "<group>"; };
 		BABB7FDAE559077D5D4F4F9A /* FeedSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FeedSelection.swift; sourceTree = "<group>"; };
+		BACB7621A7956E6F58FDEA16 /* UpdateSwap.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateSwap.swift; sourceTree = "<group>"; };
 		BB1315CC0A485DBF08945A01 /* SuggestionFnGesture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SuggestionFnGesture.swift; sourceTree = "<group>"; };
 		BC3828192D0596C8E63CD6F9 /* TypoFixReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TypoFixReview.swift; sourceTree = "<group>"; };
 		BD326956C3E7FB03D26E6E5E /* PeopleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeopleView.swift; sourceTree = "<group>"; };
@@ -1372,6 +1374,7 @@
 				A6D0115D4240AC8B29E7BC2B /* UnicodeTyping.swift */,
 				0699FFC6753DEDF408DB3D75 /* UpdateCheckSchedule.swift */,
 				DAFBCDD4D3FB010F8B111982 /* UpdateHandoff.swift */,
+				BACB7621A7956E6F58FDEA16 /* UpdateSwap.swift */,
 				81B533FB95E04B9DC3812CC0 /* UsageCounter.swift */,
 				655FF26670AA4D4FEA35BABD /* UsageCounterRows.swift */,
 				394133F7A5B07C2E47785DB5 /* UsageReport.swift */,
@@ -2079,6 +2082,7 @@
 				541DD1B47FDFBBCC96250CF7 /* UnicodeTyping.swift in Sources */,
 				5C5AA85A2FA1928C85268FE6 /* UpdateCheckSchedule.swift in Sources */,
 				5516AE941A642DFD42C79262 /* UpdateHandoff.swift in Sources */,
+				6E446A8F4DA7A58B3B629E6A /* UpdateSwap.swift in Sources */,
 				B5936C02C5E2864E400D1C5A /* UsageCounter.swift in Sources */,
 				5CAFA2B92D37656E4310AE97 /* UsageCounterRows.swift in Sources */,
 				B0457D100CA7501261B716FA /* UsageReport.swift in Sources */,
