@@ -14,7 +14,7 @@ final class UpdateSwapTests: XCTestCase {
         XCTAssertFalse(outcome.stagingExists)
     }
 
-    func testARejectedUpdateRestoresThePreviousApp() throws {
+    func testARejectedUpdateLeavesTheAppAlone() throws {
         let outcome = try swap(signatureValid: false)
         XCTAssertEqual(outcome.installed, "old")
         XCTAssertEqual(outcome.opened, "Applications/Jot.app")
@@ -34,14 +34,14 @@ final class UpdateSwapTests: XCTestCase {
         XCTAssertEqual(outcome.opened, "staging/Jot-previous.app")
     }
 
-    func testThePreviousAppSurvivesWhenTheRejectedOneIsStuck() throws {
-        let outcome = try swap(signatureValid: false, failingMoves: ["* to *.rejected"])
+    func testThePreviousAppSurvivesWhenTheNewOneCannotOpen() throws {
+        let outcome = try swap(opens: false)
+        XCTAssertEqual(outcome.installed, "new")
         XCTAssertEqual(outcome.kept, "old")
-        XCTAssertEqual(outcome.opened, "staging/Jot-previous.app")
     }
 
     /// `failingMoves` are shell patterns for "source to destination"; a move that matches one fails.
-    private func swap(signatureValid: Bool = true, failingMoves: [String] = []) throws -> Outcome {
+    private func swap(signatureValid: Bool = true, opens: Bool = true, failingMoves: [String] = []) throws -> Outcome {
         let root = FileManager.default.temporaryDirectory.appending(path: "jot-swap-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let staging = root.appending(path: "staging"), target = root.appending(path: "Applications/Jot.app")
@@ -54,7 +54,7 @@ final class UpdateSwapTests: XCTestCase {
         try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
         let blocked = failingMoves.map { "case \"$1 to $2\" in \($0.replacingOccurrences(of: " ", with: "\\ "))) exit 1;; esac" }
         for (tool, body) in [
-            "open": "printf %s \"${1#\(root.path)/}\" >> '\(opened.path)'",
+            "open": "printf %s \"${1#\(root.path)/}\" >> '\(opened.path)'; exit \(opens ? 0 : 1)",
             "codesign": "exit \(signatureValid ? 0 : 1)",
             "mv": (blocked + ["exec /bin/mv \"$@\""]).joined(separator: "\n"),
         ] {

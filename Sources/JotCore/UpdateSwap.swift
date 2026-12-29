@@ -7,26 +7,32 @@ public enum UpdateSwap {
     note() { echo "$(date '+%Y-%m-%dT%H:%M:%S') swap: $1" >> "$log"; }
     while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
     note "app pid $pid exited"
-    if [ -e "$target" ]; then
-        mv "$target" "$previous" || { note "could not move the current app aside; relaunching it"; open "$target"; exit 1; }
-        note "moved current app to $previous"
-    fi
-    if mv "$new" "$target" && codesign --verify --deep --strict "$target" 2>>"$log"; then
-        note "installed new app at $target"
+    # Checked before anything moves, so a bad app never takes the place of a good one.
+    if ! codesign --verify --deep --strict "$new" 2>>"$log"; then
+        note "the new app failed the signature check; keeping the current app"
     else
-        note "could not install the new app, or it failed the signature check; restoring the previous app"
-        # Whatever is there now must go first: mv would put the previous app inside it.
-        [ -e "$target" ] && mv "$target" "$previous.rejected"
-        if [ -e "$target" ] || ! mv "$previous" "$target"; then
-            # The staging folder now holds the only good copy. Opened from there, Jot offers to move itself to Applications.
-            note "could not restore the previous app; it is kept at $previous"
-            open "$previous"
-            exit 1
+        if [ -e "$target" ]; then
+            mv "$target" "$previous" || { note "could not move the current app aside; relaunching it"; open "$target"; exit 1; }
+            note "moved current app to $previous"
         fi
-        note "restored the previous app"
+        if mv "$new" "$target"; then
+            note "installed new app at $target"
+        else
+            [ -e "$previous" ] || { note "could not move the new app into place; there was no app there before"; exit 1; }
+            note "could not move the new app into place; restoring the previous app"
+            # A move that stopped halfway goes first: mv would put the previous app inside it.
+            [ -e "$target" ] && mv "$target" "$previous.partial"
+            if [ -e "$target" ] || ! mv "$previous" "$target"; then
+                # The staging folder now holds the only good copy. Opened from there, Jot offers to move itself to Applications.
+                note "could not restore the previous app; it is kept at $previous"
+                open "$previous"
+                exit 1
+            fi
+        fi
     fi
-    open "$target" && note "launched $target"
-    # The staging folder holds the zip, this script, and the previous or rejected app. A good app is in place by now.
+    # The staging folder holds the zip, this script and the previous app, which goes only once the installed one has launched.
+    open "$target" || { note "could not open $target; keeping $(dirname "$new")"; exit 1; }
+    note "launched $target"
     rm -rf "$(dirname "$new")" && note "removed the staging folder"
     """
 }
