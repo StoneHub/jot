@@ -88,6 +88,9 @@ extension RecoveryFlowChecks {
         try settings.set(JotSettings.recognitionEngine, RecognitionEngineChoice.parakeet.rawValue)
         let service = SpeechService(dependencies: .init(
             infer: { _, job, _ in
+                guard !job.samples.isEmpty else {
+                    return SpeechOutput(transcripts: [], text: "", processingSeconds: 0.001)
+                }
                 let token = job.samples.first.map { Int($0) } ?? 0
                 let phrase = token == 1 ? "First chunk." : token == 2 ? "Tail chunk." : token == 4 ? "Mid-flight chunk." : "After click."
                 let row = Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
@@ -112,7 +115,7 @@ extension RecoveryFlowChecks {
             intelligenceAvailability: { .available }), settings: settings)
         defer { service.shutdown() }
         service.highlightTargetField = false; service.muteSpeakersDuringDictation = false
-        service.keepAudioForSpeakerPass = false; service.cleanUpTranscriptions = false
+        service.keepAudioForSpeakerPass = false; service.cleanUpTranscriptions = true
         service.cleanUpDictation = true
         service.beginRecoveryVerification(store: store, startedAt: probe.now)
 
