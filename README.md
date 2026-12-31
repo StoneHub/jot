@@ -11,7 +11,7 @@ Jot is dictation and transcription for your Mac. Hold **Fn** in any app, speak, 
 
 ![Jot's Live view following a named meeting, with two speakers labeled by name and the newest line shown large](docs/images/jot-live.png)
 
-*Live following a named meeting, captured from `main` on December 6, 2026 (shipped in Jot 0.3.9). The audio is LibriVox's public-domain reading of The Importance of Being Earnest, played to a [demo copy](docs/DEMO.md) of Jot in place of the microphone.*
+*Live following a named meeting, captured from `main` on December 6, 2026 (shipped in Jot 0.3.9). The audio is LibriVox's public-domain reading of The Importance of Being Earnest, played to a demo copy of Jot in place of the microphone.*
 
 ## Download
 

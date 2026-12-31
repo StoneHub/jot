@@ -3,22 +3,6 @@ import JotCore
 import JotService
 import SwiftUI
 
-/// Optional display overrides for isolated `JotWindowChecks` so the menu bar flyout can be
-/// rendered across states without touching live capture, microphones, or private history.
-struct MenuFlyoutFixture {
-    var isListening: Bool?
-    var modelsDownloaded: Bool?
-    var modelsLoaded: Bool?
-    var hideFnConflict: Bool = false
-    var meetingTitle: String?
-    var meetingStartedAt: Date?
-    var speaker: String?
-    var text: String?
-    var inputLevel: Int?
-    var inputName: String?
-    var forceVisible: Bool = false
-}
-
 /// The menu bar flyout (Live Strip layout): native Liquid Glass popover, live transcript preview,
 /// paired Meeting and Dictation pills, inline microphone switcher, and capsule footer actions.
 struct MenuControls: View {
@@ -27,7 +11,6 @@ struct MenuControls: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var service: SpeechService
     let delegate: JotDelegate
-    var fixture: MenuFlyoutFixture? = nil
 
     @State private var isVisible = false
     @State private var namingMeeting = false
@@ -35,18 +18,14 @@ struct MenuControls: View {
     @State private var meetingWorking = false
     @FocusState private var meetingFieldFocused: Bool
 
-    private var effectiveVisible: Bool { fixture?.forceVisible == true || isVisible }
     private var captureUnavailable: Bool { service.startupFailure != nil || service.isQuitting }
-    private var isListening: Bool { fixture?.isListening ?? service.ambientEnabled }
-    private var isPaused: Bool {
-        if let forced = fixture?.isListening { return !forced }
-        return service.isPaused || service.microphoneOff
-    }
-    private var activeMeetingTitle: String? { fixture?.meetingTitle ?? service.meetingTitle }
-    private var activeMeetingStart: Date? { fixture?.meetingStartedAt ?? service.meetingStartedAt }
-    private var effectiveModelsDownloaded: Bool { fixture?.modelsDownloaded ?? service.modelsDownloaded }
-    private var effectiveModelsLoaded: Bool { fixture?.modelsLoaded ?? service.modelsLoaded }
-    private var effectiveFnConflict: String? { fixture?.hideFnConflict == true ? nil : service.fnShortcutConflict }
+    private var isListening: Bool { service.ambientEnabled }
+    private var isPaused: Bool { service.isPaused || service.microphoneOff }
+    private var activeMeetingTitle: String? { service.meetingTitle }
+    private var activeMeetingStart: Date? { service.meetingStartedAt }
+    private var effectiveModelsDownloaded: Bool { service.modelsDownloaded }
+    private var effectiveModelsLoaded: Bool { service.modelsLoaded }
+    private var effectiveFnConflict: String? { service.fnShortcutConflict }
 
     private var statusDot: Color {
         if service.startupFailure != nil { return .red }
@@ -81,10 +60,10 @@ struct MenuControls: View {
             if namingMeeting && activeMeetingTitle == nil {
                 meetingNameBar
             }
-            if effectiveVisible {
-                MenuMicrophoneRow(service: service, capture: service.capture, overrideName: fixture?.inputName)
+            if isVisible {
+                MenuMicrophoneRow(service: service, capture: service.capture)
             } else {
-                MenuMicrophonePlaceholder(name: fixture?.inputName ?? "Microphone")
+                MenuMicrophonePlaceholder(name: "Microphone")
             }
             Divider()
             footer
@@ -94,7 +73,7 @@ struct MenuControls: View {
         .modifier(GlassStage(spacing: 10))
         .tint(accent)
         .background(WindowVisibility { isVisible = $0 })
-        .onChange(of: effectiveVisible) { _, visible in
+        .onChange(of: isVisible) { _, visible in
             if !visible {
                 namingMeeting = false
                 meetingDraft = ""
@@ -146,7 +125,7 @@ struct MenuControls: View {
             if isPaused {
                 Text("Paused · resumes with Jot")
             } else if isListening, let start = activeMeetingStart {
-                MenuMeetingSubtitle(startedAt: start, ticking: effectiveVisible)
+                MenuMeetingSubtitle(startedAt: start, ticking: isVisible)
             } else {
                 Text("Starting")
             }
@@ -157,9 +136,7 @@ struct MenuControls: View {
         } else if service.modelState == .preparing {
             Text("Loading models…")
         } else if isListening {
-            if let overrideName = fixture?.inputName {
-                Text(overrideName)
-            } else if effectiveVisible {
+            if isVisible {
                 MenuActiveMicSubtitle(capture: service.capture)
             } else {
                 Text("Listening")
@@ -185,18 +162,16 @@ struct MenuControls: View {
         } label: {
             Group {
                 if isListening {
-                    if let fixture, fixture.text != nil || fixture.speaker != nil {
-                        liveWellContent(speaker: fixture.speaker, text: fixture.text, level: fixture.inputLevel ?? 0, silent: false)
-                    } else if effectiveVisible {
+                    if isVisible {
                         LiveStripObserver(library: service.library, timeline: service.timeline, capture: service.capture)
                     } else {
                         liveWellContent(speaker: nil, text: nil, level: 0, silent: false)
                     }
                 } else {
-                    if effectiveVisible && fixture == nil {
+                    if isVisible {
                         PausedStripObserver(library: service.library)
                     } else {
-                        Text(fixture?.text ?? "Open Live")
+                        Text("Open Live")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -676,7 +651,6 @@ private struct MenuMicrophonePlaceholder: View {
 private struct MenuMicrophoneRow: View {
     @ObservedObject var service: SpeechService
     @ObservedObject var capture: CaptureController
-    var overrideName: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -696,7 +670,7 @@ private struct MenuMicrophoneRow: View {
                     Image(systemName: "mic")
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                    Text(overrideName ?? capture.inputName)
+                    Text(capture.inputName)
                         .font(.callout)
                         .lineLimit(1)
                         .truncationMode(.tail)

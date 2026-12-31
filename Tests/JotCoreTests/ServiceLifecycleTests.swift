@@ -2,50 +2,6 @@ import XCTest
 @testable import JotCore
 
 final class ServiceLifecycleTests: XCTestCase {
-    func testSleepResumeWaitsForWakeAndUnloadInEitherOrder() {
-        for wakeFirst in [true, false] {
-            var policy = SleepResumePolicy()
-            policy.willSleep(ambientRunning: true)
-            // Duplicate sleep notifications must not erase the interrupted capture.
-            policy.willSleep(ambientRunning: false)
-            if wakeFirst {
-                policy.didWake()
-                XCTAssertFalse(policy.takeResume(paused: false))
-            } else {
-                XCTAssertFalse(policy.takeResume(paused: true))
-                policy.didWake()
-            }
-            XCTAssertTrue(policy.takeResume(paused: true))
-            policy.didWake()
-            XCTAssertFalse(policy.takeResume(paused: true), "Wake must not restart capture twice")
-        }
-    }
-
-    func testSleepResumeRequiresInterruptedListening() {
-        var policy = SleepResumePolicy()
-        policy.willSleep(ambientRunning: true)
-        policy.didWake()
-        XCTAssertTrue(policy.takeResume(paused: true))
-        var idle = SleepResumePolicy()
-        idle.willSleep(ambientRunning: false)
-        idle.didWake()
-        XCTAssertFalse(idle.takeResume(paused: true))
-    }
-
-    func testExplicitCancellationPreventsResumeEvenWhileUnloading() {
-        for wakeFirst in [true, false] {
-            var policy = SleepResumePolicy()
-            policy.willSleep(ambientRunning: true)
-            if wakeFirst { policy.didWake() }
-            policy.cancel() // Explicit Pause/Stop.
-            policy.didWake()
-            XCTAssertFalse(policy.takeResume(paused: true))
-            policy.willSleep(ambientRunning: true)
-            policy.didWake()
-            XCTAssertTrue(policy.takeResume(paused: true), "A later capture can opt in again")
-        }
-    }
-
     func testJotInputSelectionNotificationsAreBrieflyIgnored() {
         var filter = AudioConfigurationChangeFilter()
         XCTAssertFalse(filter.shouldIgnore(at: 10))

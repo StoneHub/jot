@@ -37,8 +37,6 @@ public enum LocalMethod: String, CaseIterable, Sendable {
     case contextClear = "context.clear"
     case peopleList = "people.list"
     case peopleForget = "people.forget"
-    /// The older name for `people.forget`, still answered for scripts that use it.
-    case peopleDelete = "people.delete"
     case speakersLabel = "speakers.label"
     case vocabularyList = "vocabulary.list"
     case vocabularySave = "vocabulary.save"
