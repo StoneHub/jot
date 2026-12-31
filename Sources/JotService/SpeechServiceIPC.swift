@@ -155,7 +155,7 @@ extension SpeechService {
             }
             result = ["sessionID": id, "title": session.title ?? "", "notes": notes.text, "parts": notes.parts,
                       "onDevice": model.isOnDevice, "model": model.displayName]
-        case .settingsGet: result = ["settings": settings.report(), "revision": JotSettings.revision]
+        case .settingsGet: result = ["settings": settings.report()]
         case .settingsSet:
             guard let key = params["key"] as? String, let value = params["value"] else { throw JotError.message("key and value are required") }
             try settings.set(key, raw: value); settingChanged(key)

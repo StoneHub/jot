@@ -14,7 +14,7 @@ Open **General → Speakers & paragraphs** in the native app. Each setting's (i)
 | Paragraph pause | Groups nearby words and same-speaker rows | Longer values create fewer, longer rows; live recognition still submits short chunks |
 | Hide filler-only rows | Hides isolated um/uh/hmm rows in Dictations | Original text remains in SQLite and CLI/MCP; fillers within sentences remain visible |
 
-Speaker settings apply to new audio and to any session you regroup. Dictations presentation changes immediately for paragraph grouping and filler visibility. This does not rerun old audio: recordings are not retained unless you [keep them for tuning](#keep-session-audio-for-tuning). Source words are not rewritten or deleted. Settings persist and are reported by `jot status` / MCP status.
+Speaker settings apply to new audio and to any session you regroup. Dictations presentation changes immediately for paragraph grouping and filler visibility. This does not rerun old audio: recordings are deleted once the speaker pass finishes. Source words are not rewritten or deleted. Settings persist and are reported by `jot status` / MCP status.
 
 ## Regroup a saved session
 
@@ -68,7 +68,7 @@ Apply the variant you choose with `jot settings import variants.json "steadier s
 ]}
 ```
 
-The folder stays outside any git checkout: real recordings are private, and even the synthetic set is regenerated rather than committed. `scripts/make-lab-set.py <folder>` makes the synthetic set with macOS `say` (nothing plays aloud): the #215 script in four conditions (clean, −21 dB, with reverb, and in a room with a hum and pink noise) and a seeded four-voice conversation with WebVTT voice tags, ten minutes by default (`--minutes 30` for the #218 length). The same seed on the same Mac gives the same files. Add your own kept sessions ([below](#keep-session-audio-for-tuning)) with hand-made captions as further items.
+The folder stays outside any git checkout: real recordings are private, and even the synthetic set is regenerated rather than committed. `scripts/make-lab-set.py <folder>` makes the synthetic set with macOS `say` (nothing plays aloud): the #215 script in four conditions (clean, −21 dB, with reverb, and in a room with a hum and pink noise) and a seeded four-voice conversation with WebVTT voice tags, ten minutes by default (`--minutes 30` for the #218 length). The same seed on the same Mac gives the same files. Add your own WAV/M4A recordings with hand-made captions as further items.
 
 ```
 python3 scripts/make-lab-set.py ~/Documents/jot-lab/sets/synthetic
