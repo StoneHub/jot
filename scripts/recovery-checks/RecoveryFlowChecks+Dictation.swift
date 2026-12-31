@@ -112,7 +112,7 @@ extension RecoveryFlowChecks {
             intelligenceAvailability: { .available }), settings: settings)
         defer { service.shutdown() }
         service.highlightTargetField = false; service.muteSpeakersDuringDictation = false
-        service.keepAudioForSpeakerPass = false; service.cleanUpTranscriptions = false
+        service.keepAudioForSpeakerPass = false; service.cleanUpTranscriptions = true
         service.cleanUpDictation = true
         service.beginRecoveryVerification(store: store, startedAt: probe.now)
 

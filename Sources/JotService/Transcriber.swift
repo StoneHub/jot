@@ -156,7 +156,7 @@ public final class Transcriber {
                                 try store.append(transcript)
                                 saved.append(transcript)
                             }
-                            try store.appendWords(words)
+                            if !words.isEmpty { try store.appendWords(words) }
                             return TranscriberSavedBlock(rows: saved, failure: nil)
                         } catch {
                             return TranscriberSavedBlock(rows: saved, failure: error.localizedDescription)
@@ -176,7 +176,9 @@ public final class Transcriber {
                     }
                 }
                 if !(await library.waitForDeletion(job.sessionID)) {
-                    cleanup.scheduleCleanup(sources: sources, final: job.isFinal)
+                    if !job.isLiveDictation {
+                        cleanup.scheduleCleanup(sources: sources, final: job.isFinal)
+                    }
                     recognitionCompleted(job)
                 }
             } catch {

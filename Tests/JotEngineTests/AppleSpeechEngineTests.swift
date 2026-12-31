@@ -220,4 +220,78 @@ final class AppleSpeechEngineTests: XCTestCase {
         XCTAssertTrue(calls.allSatisfy(\.volatile), "Live-tap dictation slices must request volatile fast results")
         XCTAssertEqual(calls.map(\.isFinal), [false, false, true])
     }
+
+    func testLiveDictationSkipsPostOnsetVADAndSortformerAndKeepsAmbientFramesAligned() async throws {
+        actor LiveTrackingEngine: StreamingRecognitionEngine {
+            private(set) var hasActiveStream = false
+            private var bufferedWords: [WordTiming] = []
+
+            func load() async throws {}
+            func unload() async { await resetStream() }
+            func recognize(_ samples: [Float]) async throws -> [WordTiming] { [] }
+            func resetStream() async { hasActiveStream = false; bufferedWords.removeAll() }
+            func stream(samples: [Float], sessionOffset: Double, isFinal: Bool) async throws -> [WordTiming] { [] }
+            func stream(samples: [Float], sessionOffset: Double, isFinal: Bool, volatile: Bool) async throws -> [WordTiming] {
+                if !hasActiveStream, !samples.isEmpty { hasActiveStream = true }
+                if isFinal {
+                    hasActiveStream = false
+                    let word = WordTiming(word: volatile ? "dictated" : "ambient", startTime: sessionOffset + 0.1, endTime: sessionOffset + 0.9)
+                    return [word]
+                }
+                return []
+            }
+        }
+
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            var vadCalls = 0
+            var diarizeCalls = 0
+            func incVAD() { lock.withLock { vadCalls += 1 } }
+            func incDiarize() { lock.withLock { diarizeCalls += 1 } }
+        }
+
+        let counter = Counter()
+        let engine = LiveTrackingEngine()
+        let settings = JotSettings(defaults: UserDefaults(suiteName: "AppleSpeechEngineTests.\(UUID().uuidString)")!)
+        let loudSlice = [Float](repeating: 0.2, count: AudioClock.samples(seconds: 0.2))
+        let ambientChunk = [Float](repeating: 0.2, count: AudioClock.samples(seconds: 1.0))
+        let pipeline = SpeechPipeline(
+            settings: settings,
+            engine: engine,
+            detectSpeech: { samples in
+                counter.incVAD()
+                return [Float](repeating: 0.9, count: max(1, samples.count / 1024))
+            },
+            diarize: { samples in
+                counter.incDiarize()
+                let frames = max(1, samples.count / 1280)
+                return (0..<frames).map { (frame: $0, probabilities: [0.95, 0.02, 0.02, 0.01]) }
+            }
+        )
+        let startedAt = Date()
+        // Slice 0 (onset): stream is not active yet -> VAD runs once, Sortformer skipped.
+        _ = try await pipeline.infer(AudioJob(sessionID: "s1", startedAt: startedAt, offset: 0.0, samples: loudSlice, ticket: UUID(), isFinal: false, keepsFillers: true, isLiveDictation: true))
+        XCTAssertEqual(counter.vadCalls, 1)
+        XCTAssertEqual(counter.diarizeCalls, 0)
+
+        // Slices 1..3 (mid-stream): stream is active -> both VAD and Sortformer skipped.
+        for index in 1...3 {
+            _ = try await pipeline.infer(AudioJob(sessionID: "s1", startedAt: startedAt, offset: Double(index) * 0.2, samples: loudSlice, ticket: UUID(), isFinal: false, keepsFillers: true, isLiveDictation: true))
+        }
+        // Slice 4 (final): stream is still active until finalized -> VAD and Sortformer stay skipped; no word evidence written.
+        let liveOut = try await pipeline.infer(AudioJob(sessionID: "s1", startedAt: startedAt, offset: 0.8, samples: loudSlice, ticket: UUID(), isFinal: true, keepsFillers: true, isLiveDictation: true))
+        XCTAssertEqual(counter.vadCalls, 1, "Post-onset 200 ms live-tap slices must bypass Silero VAD")
+        XCTAssertEqual(counter.diarizeCalls, 0, "Live-tap slices must bypass Sortformer diarization")
+        XCTAssertEqual(liveOut.transcripts.count, 1)
+        XCTAssertNil(liveOut.transcripts[0].speakerID)
+        XCTAssertTrue(liveOut.wordsByTranscript.isEmpty, "Live-tap bypass should skip StoredWord evidence")
+
+        // Subsequent ambient chunk in the same session still runs VAD + Sortformer with aligned frames.
+        let ambientOut = try await pipeline.infer(AudioJob(sessionID: "s1", startedAt: startedAt, offset: 1.0, samples: ambientChunk, ticket: UUID(), isFinal: true, keepsFillers: false, isLiveDictation: false))
+        XCTAssertEqual(counter.vadCalls, 2)
+        XCTAssertEqual(counter.diarizeCalls, 1)
+        XCTAssertEqual(ambientOut.transcripts.count, 1)
+        XCTAssertEqual(ambientOut.transcripts[0].speakerID, "speaker-1")
+        XCTAssertFalse(ambientOut.wordsByTranscript.isEmpty)
+    }
 }
