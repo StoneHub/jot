@@ -29,7 +29,7 @@ public struct SpeechServiceDependencies: Sendable {
     public var requestMicrophoneAccess: @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) }
     /// The key that opens the history in Jot's directory; the app's comes from the login keychain.
     public var historyKey: @MainActor (URL) throws -> StoreKey = { try StoreKeyStore.keyForOpening(directory: $0) }
-    /// Provider API key operations; production uses the login Keychain (`ModelKeyStore`), while window checks inject memory-only closures.
+    /// Provider API key operations; production uses the login Keychain (`ModelKeyStore`), while tests can inject memory-only closures.
     public var hasProviderKey: @Sendable (ProviderEntry) -> Bool = { ModelKeyStore.hasKey(for: $0) }
     public var readProviderKey: @Sendable (ProviderEntry) -> String? = { ModelKeyStore.key(for: $0) }
     public var saveProviderKey: @Sendable (String, String) -> Bool = { ModelKeyStore.save($0, forProviderID: $1) }

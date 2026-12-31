@@ -1,6 +1,6 @@
 # Shared contract: Jot for Mac and Jot for Android
 
-Jot for Mac (this repository) and Jot for Android ([StoneHub/jot-android](https://github.com/StoneHub/jot-android)) share no code. They share the files and rules below, so a person can move their own data between the two and both apps behave the same way on it. This document is the spec; when an app and this document disagree, fix one of them in the same change.
+Jot for Mac (this repository) and Jot for Android ([StoneHub/jot-android](https://github.com/StoneHub/jot-android)) share no code. This document specifies Jot's versioned local file formats (`jot.vocabulary`, `jot.session`) and the shared cleanup-validation rules (`jot.cleanup-checks`) that both apps enforce. When an app and this document disagree, fix one of them in the same change.
 
 ## Principles
 
@@ -12,7 +12,7 @@ Jot for Mac (this repository) and Jot for Android ([StoneHub/jot-android](https:
 
 ## Personal vocabulary file (`jot.vocabulary`, version 1)
 
-Status: Mac writes and reads it (`jot vocabulary export` and `jot vocabulary import`, `VocabularyFile` in JotCore). Android imports it (Import vocabulary in the lab's Files from Jot for Mac section, `contract/VocabularyFile.kt`) and keeps its own list in the same format, with the same entry and matching rules. It does not apply the list yet, because it does not insert text yet. Sample: [`docs/contract/vocabulary-v1.json`](contract/vocabulary-v1.json), which `VocabularyFileTests` reads; Android's tests read a copy.
+Status: Mac writes and reads it (`jot vocabulary export` and `jot vocabulary import`, `VocabularyFile` in JotCore). The Android model lab does not import vocabulary files. Sample: [`docs/contract/vocabulary-v1.json`](contract/vocabulary-v1.json), which `VocabularyFileTests` reads.
 
 ```json
 {
@@ -39,7 +39,7 @@ Writers emit every field. The Mac writes UTF-8 JSON with sorted keys, two-space 
 
 ### Entry rules
 
-Both apps enforce these when saving an entry, whether typed or imported:
+Jot enforces these when saving an entry, whether typed or imported:
 
 - `preferred` and `heard` are trimmed of leading and trailing whitespace. `preferred` must then be non-empty.
 - Each field is at most 200 characters and contains no line break.
@@ -64,7 +64,7 @@ To replace a list rather than merge into it, remove the entries first, then impo
 
 ## Session file (`jot.session`, version 1)
 
-Status: the Mac writes it (`jot export <session-id> --file`, MCP `transcripts_export` with `format: "session"`, `SessionFile` in JotCore). Android opens it read-only (Open session in the lab's Files from Jot for Mac section, `contract/SessionFile.kt`) and shows its rows. Android does not write session files yet, and a Mac import is not built. Sample: [`docs/contract/session-v1.json`](contract/session-v1.json), which `SessionFileTests` reads; Android's tests read a copy.
+Status: the Mac writes it (`jot export <session-id> --file`, MCP `transcripts_export` with `format: "session"`, `SessionFile` in JotCore). The Android model lab does not open or write session files, and a Mac import is not built. Sample: [`docs/contract/session-v1.json`](contract/session-v1.json), which `SessionFileTests` reads.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -123,7 +123,7 @@ Where the apps still differ:
 | Input | Batches of transcript entries, returned as `texts` | One dictation up to 1,200 characters |
 | Control text | Not checked | Also rejects output containing `<think>` or `<|` |
 | New words | Also rejects output with more words absent from the source than one per 10 source words, split as in rule 3. This catches a model that answers the transcript instead of editing it. Text without spaces between words is one piece, so most edits to it are refused | Not checked |
-| Personal vocabulary | Applied to inserted dictation | Imported and kept, not applied (Android does not insert text yet) |
+| Personal vocabulary | Applied to inserted dictation | Not implemented in the model lab |
 
 Android's control text check is a good addition. Adding it to the shared rules takes version 2 of the corpus, because a Mac that ignored it would accept cases Android rejects. The prompts differ too, because their inputs differ, and they are not part of the contract. Their outputs are what the checks guard.
 

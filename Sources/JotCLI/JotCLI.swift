@@ -60,7 +60,7 @@ struct JotCLI {
     jot read <transcript-id>
     jot export <session-id> [--json]    Whole session as Markdown, or folded rows as JSON
     jot export <session-id> --file > <file.json>
-                                       Versioned session file for Jot for Android and other tools
+                                       Versioned session file for backups and other tools
     jot tuning export <session-id|file.jotaudio> <out.wav>
                                        Decrypt kept tuning audio to a WAV file (refuses overwrite or git paths)
     jot label <session-id> <speaker-id> <name>
@@ -73,7 +73,7 @@ struct JotCLI {
     jot vocabulary                     Personal vocabulary dictation applies
     jot vocabulary add <spelling> [--heard <phrase>]
     jot vocabulary remove <id>
-    jot vocabulary export > <file.json> Versioned vocabulary file for another Mac or Jot for Android
+    jot vocabulary export > <file.json> Versioned vocabulary file for another Mac or other tools
     jot vocabulary import <file.json | ->
                                        Add the file's entries; entries whose phrase Jot has are kept as they are
     jot forget <person-id>             Forget one remembered voice; session names stay

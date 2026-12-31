@@ -1,6 +1,6 @@
 # README screenshots
 
-Screenshots come from the installed Jot app, or from the [demo copy](../DEMO.md) where noted. Resource figures and sidebar counts are momentary snapshots, not benchmarks or sample data.
+Screenshots come from the installed Jot app, or from a demo build where noted. Resource figures and sidebar counts are momentary snapshots, not benchmarks or sample data.
 
 ## December 6, 2026
 

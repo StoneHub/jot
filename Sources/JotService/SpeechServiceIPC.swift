@@ -286,7 +286,7 @@ extension SpeechService {
             let people = try await storeExecutor.perform { try peopleStore?.list() ?? [] }
             rows += people.map { ["id": $0.id, "name": $0.name, "sampleCount": $0.sampleCount, "createdAt": iso.string(from: $0.createdAt), "updatedAt": iso.string(from: $0.updatedAt)] }
             result = rows
-        case .peopleForget, .peopleDelete:
+        case .peopleForget:
             guard let id = params["id"] as? String else { throw JotError.message("id is required") }
             if id == "you" { speakers.forgetUserVoice() } else { let store = speakers.peopleStore; try await storeExecutor.submit { try store?.delete(id: id) }.value; speakers.refreshPeople() }
             result = ["deleted": true]

@@ -3,7 +3,6 @@ import AppKit
 import JotCore
 import JotService
 
-#if !JOT_WINDOW_CHECKS
 @main
 struct JotApp: App {
     @NSApplicationDelegateAdaptor(JotDelegate.self) var delegate
@@ -30,7 +29,6 @@ struct JotApp: App {
         }.menuBarExtraStyle(.window)
     }
 }
-#endif
 
 private struct JotMenuIconLabel: View {
     @ObservedObject var service: SpeechService
@@ -114,11 +112,7 @@ struct JotBrand: View {
 
 @MainActor
 final class JotDelegate: NSObject, NSApplicationDelegate {
-    #if DEBUG
-    let service = SpeechService(dependencies: DemoMode.dependencies ?? .live)
-    #else
     let service = SpeechService()
-    #endif
     let updater = AppUpdater()
     let setup = SetupFlow()
     private let appearance = JotAppearanceFollower()

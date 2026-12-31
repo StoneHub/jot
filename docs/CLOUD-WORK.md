@@ -5,7 +5,7 @@ Cloud sessions fix known issues and build features without the Mac. [AGENTS.md](
 ## Start here
 
 1. Read `AGENTS.md`, this guide and the issue. Resolve the checkout root with `git rev-parse --show-toplevel` and use repository-relative paths. Personal `/Users/...` paths and the installed app are not cloud dependencies.
-2. Run `python3 scripts/cloud-preflight.py`. Preserve existing changes and use the provisioned branch. Check the issue and any overlapping open PR with the host's GitHub tools. If the fix already exists, stop with that evidence.
+2. Preserve existing changes and use the provisioned branch. Check the issue and any overlapping open PR with the host's GitHub tools. If the fix already exists, stop with that evidence.
 3. Make the change the issue needs. Expand scope only when a dependency requires it.
 4. Run the affected portable checks below and review your own diff: uncompiled Swift is only as good as that read. Widen checks for affected boundaries, failures or unresolved risk.
 5. Save authorized work remotely using the agreed integration owner and workflow, then report (see [Return](#return)). Use a PR: the Mac check at its head gates the merge, and Monroe's device use remains follow-up evidence.
@@ -87,7 +87,7 @@ Head/base/worktree are freshly rechecked before publication and again after succ
 
 ## Stop environment loops early
 
-Give the preflight about five minutes and allow one evidence-backed fix for a missing declared dependency or a transient network failure. If the same class of failure recurs, report the blocker and the smallest required change.
+Give environment setup about five minutes and allow one evidence-backed fix for a missing declared dependency or a transient network failure. If the same class of failure recurs, report the blocker and the smallest required change.
 
 - Missing Apple SDK on Linux: take the source-only lane. Do not install Xcode, emulate macOS or rewrite the app for Linux.
 - Registry or network denial: record the exact host and failing command, and request that host in the environment configuration. Repeating the download or disabling TLS does not fix an allowlist.

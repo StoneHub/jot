@@ -3,7 +3,7 @@ import AppKit
 import JotCore
 import JotService
 
-/// Observed update wiring stays separate from the pure card used in owned window checks.
+/// Observes updater state separately so download progress only redraws the update card.
 private struct AppUpdateRow: View {
     @ObservedObject var updater: AppUpdater
     @ObservedObject var service: SpeechService
