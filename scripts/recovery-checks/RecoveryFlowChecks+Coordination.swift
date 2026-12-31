@@ -421,6 +421,30 @@ extension RecoveryFlowChecks {
             precondition(securePolls == 1, "Secure field did not abort on first poll")
         }
 
+        // Verify wall-clock budget caps slow probes so total time stays within 250 ms.
+        var clock = ContinuousClock.now
+        var budgetDelays: [Duration] = []
+        var budgetProbes = 0
+        do {
+            let _: String = try await ShortcutTargetAcquisition.pollAfterWake(
+                budget: .milliseconds(250),
+                now: { clock },
+                sleep: { delay in
+                    budgetDelays.append(delay)
+                    clock = clock.advanced(by: delay)
+                },
+                probe: {
+                    budgetProbes += 1
+                    clock = clock.advanced(by: .milliseconds(120))
+                    throw DictationInput.InputError.noTextField(app: "com.example.slow", role: "AXGroup")
+                }
+            )
+            preconditionFailure("Persistent noTextField should fail after wall-clock budget")
+        } catch DictationInput.InputError.noTextField {
+            precondition(budgetProbes == 2 && budgetDelays == [.milliseconds(20), .milliseconds(30)],
+                         "Slow probes did not stop at wall-clock budget: probes=\(budgetProbes), delays=\(budgetDelays)")
+        }
+
         let totalReadback = DictationInput.readbackDelays.reduce(Duration.zero, +)
         precondition(totalReadback == .milliseconds(750), "unicode_hid readback budget drifted from 750 ms: \(totalReadback)")
         let stabilityElapsed = DictationInput.readbackDelays.prefix(DictationInput.readbackStabilityIndex + 1).reduce(Duration.zero, +)

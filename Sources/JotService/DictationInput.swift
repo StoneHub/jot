@@ -313,9 +313,14 @@ public final class DictationInput {
             ?? "no other app in front"
         let ticket = ShortcutTargetTicket(generation: generation, pid: frontmost?.processIdentifier)
         let acquisition = ShortcutTargetAcquisition(frontmostPID: frontmostPID, frontmostAppName: frontmostName, ownPID: ownPID)
-        let acquired = try await Task.detached(priority: .userInitiated) {
+        let detached = Task.detached(priority: .userInitiated) {
             try await acquisition.acquire()
-        }.value
+        }
+        let acquired = try await withTaskCancellationHandler {
+            try await detached.value
+        } onCancel: {
+            detached.cancel()
+        }
         try Task.checkCancellation()
         guard ticket.accepts(generation: targetGeneration,
                              frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
@@ -329,6 +334,7 @@ public final class DictationInput {
         observeFocus(application, pid: acquired.pid)
         do {
             try await confirmCurrent(candidate, generation: generation)
+            try Task.checkCancellation()
         } catch {
             if targetGeneration == generation { removeFocusObserver() }
             throw error
@@ -344,7 +350,7 @@ public final class DictationInput {
         lastTargetLoss = nil
     }
 
-    /// Electron and Chromium apps keep their accessibility tree off until asked. The first failed look wakes it and looks once more.
+    /// Reads the currently focused editable field synchronously; callers that need Electron/Chromium wake use `captureTargetOnDemand()` or `ShortcutTargetAcquisition`.
     private func editableField(in application: AXUIElement, of app: NSRunningApplication) throws -> AXUIElement {
         let name = app.bundleIdentifier ?? app.localizedName ?? "unknown app"
         guard let field = Self.focusedField(application) else {
@@ -531,13 +537,6 @@ public final class DictationInput {
         let frontmostName = frontmost.flatMap { $0.processIdentifier == ownPID ? nil : ($0.bundleIdentifier ?? $0.localizedName ?? "unknown app") }
             ?? "no other app in front"
         let ticket = ShortcutTargetTicket(generation: generation, pid: frontmost?.processIdentifier)
-        if let frontmostPID {
-            let application = AXUIElementCreateApplication(frontmostPID)
-            // Registration and final identity validation run on main; the detached
-            // acquisition has its own application reference with a longer budget.
-            AXUIElementSetMessagingTimeout(application, 0.005)
-            observeFocus(application, pid: frontmostPID)
-        }
         let acquisition = ShortcutTargetAcquisition(frontmostPID: frontmostPID, frontmostAppName: frontmostName, ownPID: ownPID)
         let acquisitionTask = Task.detached(priority: .userInitiated) {
             try await acquisition.acquire()
@@ -547,7 +546,8 @@ public final class DictationInput {
             let result = await acquisitionTask.result
             guard let self, self.targetGeneration == ticket.generation else { return }
             // The acquisition stays pending until the field is confirmed, so a quick release waits for it in `insert`
-            // and a click or key press meanwhile still invalidates the press.
+            // and a click, typing, or app switch meanwhile still invalidates the press. Register the AX focus observer
+            // only after acquisition returns so Chromium's initial wake notification does not cancel its own press.
             do {
                 let acquired = try result.get()
                 guard ticket.accepts(generation: self.targetGeneration,
@@ -555,11 +555,9 @@ public final class DictationInput {
                                      targetPID: acquired.pid,
                                      isNonActivating: acquired.isNonActivating) else { return }
                 let candidate = Target(pid: acquired.pid, field: acquired.field.value, isNonActivating: acquired.isNonActivating)
-                if acquired.isNonActivating {
-                    let panelApp = AXUIElementCreateApplication(acquired.pid)
-                    AXUIElementSetMessagingTimeout(panelApp, 0.005)
-                    self.observeFocus(panelApp, pid: acquired.pid)
-                }
+                let observedApp = AXUIElementCreateApplication(acquired.pid)
+                AXUIElementSetMessagingTimeout(observedApp, 0.005)
+                self.observeFocus(observedApp, pid: acquired.pid)
                 try await self.confirmCurrent(candidate, generation: ticket.generation)
                 guard ticket.accepts(generation: self.targetGeneration,
                                      frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,

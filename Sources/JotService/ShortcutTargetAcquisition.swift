@@ -17,11 +17,13 @@ struct ShortcutTargetAcquisition {
     let frontmostAppName: String
     let ownPID: pid_t
 
-    /// Progressive wake-poll schedule totaling 250 ms so Electron/Chromium apps that expose their
-    /// accessibility tree quickly return immediately while slow windows keep the same overall budget.
+    /// Progressive wake-poll schedule and total wall-clock budget (250 ms) so Electron/Chromium apps
+    /// that expose their accessibility tree quickly return immediately while slow AX probes cannot stretch
+    /// total acquisition time past the delivery wait budget.
     static let wakePollDelays: [Duration] = [
         .milliseconds(20), .milliseconds(30), .milliseconds(50), .milliseconds(75), .milliseconds(75)
     ]
+    static let wakePollBudget: Duration = .milliseconds(250)
 
     func acquire() async throws -> AcquiredTarget {
         if let (sysPID, sysField) = DictationInput.systemWideFocusedField(timeout: 0.05), sysPID != ownPID {
@@ -55,19 +57,31 @@ struct ShortcutTargetAcquisition {
     }
 
     static func pollAfterWake<T>(
+        isolation: isolated (any Actor)? = #isolation,
         delays: [Duration] = wakePollDelays,
+        budget: Duration = wakePollBudget,
+        now: () -> ContinuousClock.Instant = { ContinuousClock.now },
         sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         probe: () throws -> T
     ) async throws -> T {
+        let deadline = now().advanced(by: budget)
         var lastError: Error?
+        var probed = false
         for delay in delays {
-            try await sleep(delay)
+            let remaining = now().duration(to: deadline)
+            if remaining <= .zero { break }
+            try await sleep(min(delay, remaining))
+            probed = true
             do {
                 return try probe()
             } catch let error as DictationInput.InputError {
                 guard case .noTextField = error else { throw error }
                 lastError = error
             }
+            if now() >= deadline { break }
+        }
+        if !probed {
+            return try probe()
         }
         if let lastError { throw lastError }
         return try probe()

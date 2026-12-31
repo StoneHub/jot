@@ -67,7 +67,7 @@ final class TypoFixCoordinator {
         lastNotifiedTyping = needed
         assist.setTypoFixNeedsTypingEvents(needed)
     }
-    private var suggest: (() -> Void)?
+    private var suggest: ((Bool) -> Void)?
     /// A check the model was asked for and whose outcome is not counted yet.
     private var previewCounted = false
     private var previewChecks = 0
@@ -358,12 +358,16 @@ final class TypoFixCoordinator {
     /// cannot read, no typos, a result that changed more than typos, a model that could not answer, and a second request
     /// on the same field, whether it comes while the check runs, while the fixes show, or after Tab or Escape.
     func check(then suggest: @escaping () -> Void) {
-        if phase != nil { endPreview(); suggest(); return }
+        check(then: { _ in suggest() })
+    }
+
+    func check(then suggest: @escaping (_ wakeAttempted: Bool) -> Void) {
+        if phase != nil { endPreview(); suggest(false); return }
         // A shortcut press still running gives way, counted as cancelled, as it does for a suggestion.
         stop()
         do {
             try assist.captureTarget()
-            guard assist.refreshFrame() != nil else { reset(); suggest(); return }
+            guard assist.refreshFrame() != nil else { reset(); suggest(false); return }
             phase = .checking
             self.suggest = suggest
             assist.startRequest { [weak self] token in
@@ -372,19 +376,25 @@ final class TypoFixCoordinator {
         } catch DictationInput.InputError.noTextField {
             phase = .checking
             self.suggest = suggest
+            assist.showSuggestionKeys(.loading)
             assist.startRequest { [weak self] token in
                 guard let self, self.assist.isCurrent(token) else { return }
                 do {
                     guard try await self.assist.captureTargetOnDemand(token: token), self.assist.isCurrent(token) else { return }
-                    guard self.assist.refreshFrame() != nil else { self.handOff(); return }
+                    guard self.assist.refreshFrame() != nil else { self.handOff(wakeAttempted: true); return }
                     await self.runCheck(token: token)
+                } catch is CancellationError {
+                    return
+                } catch DictationInput.InputError.targetChanged {
+                    guard self.assist.isCurrent(token) else { return }
+                    self.reset()
                 } catch {
                     guard self.assist.isCurrent(token) else { return }
-                    self.handOff()
+                    self.handOff(wakeAttempted: true)
                 }
             }
         } catch {
-            suggest(); return
+            suggest(false); return
         }
     }
 
@@ -465,11 +475,11 @@ final class TypoFixCoordinator {
     }
 
     /// Ends the check with nothing to show and goes on to the suggestion.
-    private func handOff(_ ended: TypoFixPreview.Outcome? = nil) {
+    private func handOff(_ ended: TypoFixPreview.Outcome? = nil, wakeAttempted: Bool = false) {
         if let ended { recordPreview(ended) }
         let suggest = self.suggest
         reset()
-        suggest?()
+        suggest?(wakeAttempted)
     }
 
     private func showPreview(_ preview: Preview, summary: String, token: Int) {

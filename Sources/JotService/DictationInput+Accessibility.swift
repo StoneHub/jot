@@ -4,7 +4,8 @@ import JotCore
 
 /// Accessibility reads that run on any thread: the focused field, its attributes and frame, and whether Jot may write into it.
 extension DictationInput {
-    /// Electron honors AXManualAccessibility; native apps ignore it. Harmless to set every time an app comes to the front.
+    /// Electron/Chromium honors AXManualAccessibility; native apps ignore it. Called on demand when a
+    /// dictation, suggestion, or Fix typos request does not immediately find an editable field (#358).
     nonisolated static func wakeAccessibility(_ pid: pid_t) {
         guard pid != ProcessInfo.processInfo.processIdentifier else { return }
         let application = AXUIElementCreateApplication(pid)

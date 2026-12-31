@@ -119,7 +119,7 @@ extension RecoveryFlowChecks {
                 let app = try open(target, electron: electron, pages: pages)
                 pid = app.processIdentifier
                 row.app = app.bundleIdentifier ?? app.localizedName
-                // The app does this when an app comes to the front: Electron keeps its tree off until asked.
+                // Jot wakes Electron on demand at shortcut/assist request time (#358); the matrix captures synchronously.
                 DictationInput.wakeAccessibility(app.processIdentifier)
                 let input = DictationInput(onStart: {}, onStop: { _ in })
                 dictation = input

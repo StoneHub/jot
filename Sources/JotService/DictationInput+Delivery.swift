@@ -45,16 +45,22 @@ extension DictationInput {
                 accessibilityResult = result
                 dispatchedWrite = result == .success
                 // Native AppKit/Cocoa fields apply AXSelectedText synchronously; check right away
-                // before paying the async settle delay needed by Electron/web trees.
-                try await validateTransaction(target, generation: generation)
-                let immediateAfter = await snapshot(target, forSuggestion: expected != nil)
-                try await validateTransaction(target, generation: generation)
-                let immediateReadback = await compare(before, immediateAfter, inserted: text, requireValue: expected != nil)
-                try await validateTransaction(target, generation: generation)
-                if immediateReadback == .verified {
-                    return delivery(target, path: path, outcome: "verified", verified: true)
+                // before paying the async settle delay needed by Electron/web trees. A transient
+                // focus miss right after the write falls through to the settle delay instead of failing early.
+                var immediateReadback: FieldInsertionReadback?
+                if (try? await validateTransaction(target, generation: generation)) != nil {
+                    let immediateAfter = await snapshot(target, forSuggestion: expected != nil)
+                    if (try? await validateTransaction(target, generation: generation)) != nil {
+                        let readback = await compare(before, immediateAfter, inserted: text, requireValue: expected != nil)
+                        if (try? await validateTransaction(target, generation: generation)) != nil {
+                            if readback == .verified {
+                                return delivery(target, path: path, outcome: "verified", verified: true)
+                            }
+                            immediateReadback = readback
+                        }
+                    }
                 }
-                if result == .success || !immediateReadback.allowsAccessibilityRetry(after: result) {
+                if result == .success || immediateReadback == nil || !(immediateReadback?.allowsAccessibilityRetry(after: result) ?? false) {
                     // Electron may report AX success while updating asynchronously or ignoring the setter.
                     // Give its accessibility tree a turn, then inspect what actually changed.
                     try await Task.sleep(for: Self.accessibilitySettleDelay)
