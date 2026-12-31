@@ -149,8 +149,7 @@ struct LabSettings {
     init(base: UserDefaults?, variant: LabVariant, onDevice: Bool) throws {
         self.base = base
         let defaults = MemoryDefaults()
-        // The revision too, so the copy is not treated as an install that predates the app's setting resets.
-        for key in JotSettings.definitions.map(\.key) + [JotSettings.revisionKey] {
+        for key in JotSettings.definitions.map(\.key) {
             if let saved = base?.object(forKey: key) { defaults.set(saved, forKey: key) }
         }
         value = JotSettings(defaults: defaults)

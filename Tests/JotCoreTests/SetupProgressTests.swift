@@ -55,9 +55,8 @@ final class SetupProgressTests: XCTestCase {
         }
     }
 
-    func testSettingsJotWritesOnEveryLaunchAreNotEvidence() {
+    func testOpeningJotSettingsOnFreshInstallIsNotEvidenceOfEarlierUse() {
         _ = JotSettings(defaults: defaults)
-        XCTAssertNotNil(defaults.object(forKey: JotSettings.revisionKey), "JotSettings records its revision on first use")
         XCTAssertEqual(SetupProgress.atLaunch(defaults: defaults, directory: directory).status, .inProgress)
     }
 

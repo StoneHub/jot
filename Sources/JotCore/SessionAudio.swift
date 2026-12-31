@@ -11,11 +11,11 @@ public enum SessionAudioPaths {
     /// User-only, like the rest of the service data.
     public static func prepareDirectory(_ directory: URL = Self.directory) throws { try preparePrivateDirectory(directory) }
 
-    /// Stale audio files from an earlier run (current encrypted `.jotaudio` or legacy `.f32`).
+    /// Stale encrypted audio files from an earlier run.
     public static func staleURLs(except sessionID: String, in directory: URL = Self.directory) -> [URL] {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
         return files.filter {
-            ($0.pathExtension == EncryptedAudio.fileExtension || $0.pathExtension == "f32")
+            $0.pathExtension == EncryptedAudio.fileExtension
                 && $0.deletingPathExtension().lastPathComponent != sessionID
         }
     }

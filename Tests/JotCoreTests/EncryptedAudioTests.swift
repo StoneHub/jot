@@ -110,11 +110,8 @@ final class EncryptedAudioTests: XCTestCase {
         let url = try writeEncrypted("valid.jotaudio", plaintext: plain, key: key, encoding: .float32, chunkPlaintextBytes: 64)
         let validBytes = try Data(contentsOf: url)
 
-        // Wrong key & mismatched domain-separated key
+        // Wrong key
         XCTAssertThrowsError(try EncryptedAudioReader(url: url, key: AudioEncryptionKey.random(), expectedEncoding: .float32))
-        let master = StoreKey.random()
-        let urlDomainA = try writeEncrypted("domain-a.jotaudio", plaintext: plain, key: .derived(from: master, purpose: "a"), encoding: .float32, chunkPlaintextBytes: 64)
-        XCTAssertThrowsError(try EncryptedAudioReader(url: urlDomainA, key: .derived(from: master, purpose: "b"), expectedEncoding: .float32))
 
         // Unexpected sample encoding
         XCTAssertThrowsError(try EncryptedAudioReader(url: url, key: key, expectedEncoding: .int16))

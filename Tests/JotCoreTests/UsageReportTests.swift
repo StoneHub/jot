@@ -133,11 +133,6 @@ final class UsageReportTests: XCTestCase {
         settings.set(key, false)
         settings.set(key, true)
         XCTAssertEqual(cutoff(), "2026-10-21")
-        settings.set(key, false)
-        try clock.set(22)
-        settings.applyRevisions([JotSettings.revision + 1: [key]], through: JotSettings.revision + 1)
-        XCTAssertTrue(settings.bool(key))
-        XCTAssertEqual(cutoff(), "2026-10-22")
     }
 
     @MainActor func testOptOutDuringReadOrDeliveryCannotSendLateOrRewindCutoff() async throws {

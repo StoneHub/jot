@@ -34,7 +34,7 @@ public struct SpeechServiceDependencies: Sendable {
     public var readProviderKey: @Sendable (ProviderEntry) -> String? = { ModelKeyStore.key(for: $0) }
     public var saveProviderKey: @Sendable (String, String) -> Bool = { ModelKeyStore.save($0, forProviderID: $1) }
     public var removeProviderKey: @Sendable (String) -> Bool = { ModelKeyStore.remove(forProviderID: $0) }
-    /// Directory where Jot keeps its lock, database, session audio, and tuning audio.
+    /// Directory where Jot keeps its lock, database, and session audio.
     public var dataDirectory: @MainActor () -> URL = { JotPaths.directory }
     /// Starts the local Unix socket server during `launch()`. Synthetic tests disable this so they never collide with a running Jot.
     public var startLocalServer: Bool = true

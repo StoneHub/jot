@@ -2,8 +2,7 @@ import CryptoKit
 import Foundation
 import Security
 
-/// Key material for chunk-encrypted Jot audio files. Session audio uses a per-file random key kept only in RAM;
-/// persistent tuning audio derives a domain-separated key from the user's `StoreKey`.
+/// Key material for chunk-encrypted Jot audio files. Session audio uses a per-file random key kept only in RAM.
 public struct AudioEncryptionKey: Sendable {
     let symmetricKey: SymmetricKey
 
@@ -13,15 +12,6 @@ public struct AudioEncryptionKey: Sendable {
 
     public static func random() -> AudioEncryptionKey {
         AudioEncryptionKey(symmetricKey: SymmetricKey(size: .bits256))
-    }
-
-    public static func derived(from key: StoreKey, purpose: String) -> AudioEncryptionKey {
-        AudioEncryptionKey(symmetricKey: HKDF<SHA256>.deriveKey(
-            inputKeyMaterial: SymmetricKey(data: key.bytes),
-            salt: Data("space.jot.app.hkdf.v1".utf8),
-            info: Data(purpose.utf8),
-            outputByteCount: 32
-        ))
     }
 }
 

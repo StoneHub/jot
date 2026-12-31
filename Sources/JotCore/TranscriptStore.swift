@@ -1,41 +1,16 @@
 import Foundation
 
 /// All database access is serialized by the connection's lock. No raw audio is stored.
-/// The file is encrypted with SQLCipher under `key`; a plaintext file from an earlier build is encrypted in place, once, before it is read.
+/// The file is encrypted with SQLCipher under `key`.
 public final class TranscriptStore: @unchecked Sendable {
-    /// The earliest persisted format this build migrates forward from.
-    static let minimumSupportedFormat: Int64 = 7
-    /// The format this build reads and writes, kept in the file's `PRAGMA user_version`: format 8's schema in an encrypted file.
+    /// The format this build reads and writes, kept in the file's `PRAGMA user_version`.
     static let format: Int64 = 9
-    /// The plaintext formats earlier builds wrote, which the one-time encryption accepts.
-    static let plaintextFormats: Set<Int64> = [7, 8]
-    /// Formats accepted on an encrypted file (7 and 8 can appear if a crash interrupted migration right after encryption).
-    static let supportedFormats: Set<Int64> = [7, 8, 9]
-
-    /// One explicit, ordered version transition applied inside the startup migration transaction.
-    struct Migration: Sendable {
-        let fromVersion: Int64
-        let toVersion: Int64
-        let name: String
-        let apply: @Sendable (SQLiteConnection) throws -> Void
-    }
-
-    /// Explicit version migration ladder from `minimumSupportedFormat` through `format`.
-    static let migrations: [Migration] = [
-        Migration(fromVersion: 7, toVersion: 8, name: "backfill-change-feed") { db in
-            // Rows saved at format 7 join the change feed once, in spoken order. The triggers keep it current from then on.
-            try db.execute("INSERT INTO transcript_changes(transcript_id) SELECT t.id FROM transcripts t WHERE NOT EXISTS (SELECT 1 FROM transcript_changes c WHERE c.transcript_id = t.id) ORDER BY (t.started_at + t.start_seconds), t.id")
-        },
-        Migration(fromVersion: 8, toVersion: 9, name: "commit-encrypted-format-9") { db in
-            try db.execute("PRAGMA user_version=\(TranscriptStore.format)")
-        },
-    ]
+    static let plaintextHeader = Data("SQLite format 3\0".utf8)
 
     let db: SQLiteConnection
     let databaseURL: URL
     let key: StoreKey
     public let generation: String
-    public var tuningAudioKey: AudioEncryptionKey { .derived(from: key, purpose: "jot.tuning-audio.v1") }
     /// Protected by `db.locked`: tracks recent `appendWords` batches so incremental recovery windows
     /// re-evaluate any transcript row that receives word evidence after an earlier read.
     private var wordMutationGeneration: UInt64 = 0
@@ -43,14 +18,21 @@ public final class TranscriptStore: @unchecked Sendable {
     private static let maxTrackedWordMutations = 64
 
     static func unsupported(_ version: Int64) -> StoreError {
-        .invalid("Saved history is in unsupported format \(version). This version of Jot reads formats \(Self.minimumSupportedFormat) through \(Self.format). Your history has been preserved; open it with a compatible version of Jot.")
+        .invalid("Saved history is in unsupported format \(version). This version of Jot reads format \(Self.format). Your history has been preserved; open it with a compatible version of Jot.")
     }
 
-    /// True when `directory` holds a database this build cannot read without its key: not a plaintext file of an earlier build and not empty.
+    /// True when the file starts with SQLite's plaintext header. An encrypted file, an empty file and garbage do not.
+    static func isPlaintext(_ url: URL) throws -> Bool {
+        guard let handle = FileHandle(forReadingAtPath: url.path) else { throw StoreError.database("Could not read the transcript database") }
+        defer { try? handle.close() }
+        return try handle.read(upToCount: plaintextHeader.count) == plaintextHeader
+    }
+
+    /// True when `directory` holds an encrypted database that needs its key: non-empty and not plaintext SQLite.
     public static func hasEncryptedDatabase(in directory: URL) throws -> Bool {
         let url = directory.appendingPathComponent("transcripts.sqlite3")
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path), ((attributes[.size] as? NSNumber)?.int64Value ?? 0) > 0 else { return false }
-        return try !StoreEncryption.isPlaintext(url)
+        return try !Self.isPlaintext(url)
     }
 
     /// `key` unlocks the file; the app passes the keychain's (`StoreKeyStore`), disposable stores pass `.scratch`.
@@ -69,16 +51,17 @@ public final class TranscriptStore: @unchecked Sendable {
         // Inspect an existing file before chmod, WAL setup, schema writes, or a checkpoint.
         // SQLite's read-only connection includes committed WAL frames; reading just the
         // main file's header could mistake an older header for the current format.
-        // A plaintext file is encrypted first, in place, keeping its format for the steps below.
         let version: Int64
         let isFresh: Bool
         if exists {
-            if try StoreEncryption.isPlaintext(databaseURL) { try StoreEncryption.encrypt(databaseURL, key: key) }
+            if try Self.isPlaintext(databaseURL) {
+                throw StoreError.invalid("Saved history is an unencrypted database from an earlier build. Your history has been preserved; open it with a compatible version of Jot.")
+            }
             let inspection = try SQLiteConnection(url: databaseURL, key: key, readOnly: true)
             defer { inspection.close() }
             version = try Self.unlocked { try inspection.integer("PRAGMA user_version") }
             let empty = try inspection.integer("SELECT COUNT(*) FROM sqlite_master") == 0
-            guard empty || Self.supportedFormats.contains(version) else { throw Self.unsupported(version) }
+            guard empty || version == Self.format else { throw Self.unsupported(version) }
             isFresh = empty
         } else {
             version = 0
@@ -86,9 +69,8 @@ public final class TranscriptStore: @unchecked Sendable {
         }
         let connection = try SQLiteConnection(url: databaseURL, key: key)
         db = connection
-        // Schema, version migrations and format commit together. Run one by one, a crash after the tables
-        // but before the format left a version-0 file that every later launch refused.
-        try Self.migrate(connection, from: version, isFresh: isFresh)
+        // Schema and format commit together so a crash cannot leave a version-0 file that later launches refuse.
+        try Self.prepare(connection, from: version, isFresh: isFresh)
         guard let generation = try connection.queryOne(
             "SELECT generation FROM transcript_feed_identity WHERE singleton = 1",
             map: { try $0.string(0) }
@@ -98,7 +80,7 @@ public final class TranscriptStore: @unchecked Sendable {
         self.generation = generation
     }
 
-    private static func migrate(_ connection: SQLiteConnection, from initialVersion: Int64, isFresh: Bool) throws {
+    private static func prepare(_ connection: SQLiteConnection, from initialVersion: Int64, isFresh: Bool) throws {
         try connection.transaction {
             try connection.execute(Self.schema)
             try connection.execute(TranscriptChangeFeed.schema)
@@ -106,12 +88,7 @@ public final class TranscriptStore: @unchecked Sendable {
             if isFresh {
                 try connection.execute("PRAGMA user_version=\(Self.format)")
             } else {
-                var current = initialVersion
-                for step in Self.migrations where step.fromVersion == current {
-                    try step.apply(connection)
-                    current = step.toVersion
-                }
-                guard current == Self.format else { throw Self.unsupported(initialVersion) }
+                guard initialVersion == Self.format else { throw Self.unsupported(initialVersion) }
             }
             try TranscriptChangeFeed.pruneDeletions(connection)
         }

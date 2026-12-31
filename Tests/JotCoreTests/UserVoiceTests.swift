@@ -44,7 +44,7 @@ final class UserVoiceTests: XCTestCase {
         XCTAssertNoThrow(try reopenedVoices.forget(), "Forgetting twice is fine")
     }
 
-    func testAnotherEmbeddingSizeStartsOverAndLegacyYouJSONMigratesOnce() throws {
+    func testAnotherEmbeddingSizeStartsOver() throws {
         let key = StoreKey.random()
         let store = try TranscriptStore(directory: directory, key: key)
         let voices = try UserVoiceStore(sharing: store)
@@ -53,25 +53,5 @@ final class UserVoiceTests: XCTestCase {
         XCTAssertEqual(restarted.embedding, [0, 0, 1])
         XCTAssertEqual(restarted.sampleCount, 1)
         XCTAssertEqual(restarted.heldSeconds, 5, "A new speaker model's embeddings start a new average")
-        try voices.forget()
-
-        // Invalid / future version you.json stays untouched
-        let legacyURL = directory.appendingPathComponent(UserVoiceStore.fileName)
-        let futureJSON = Data(#"{"version": 99, "embedding": [1, 0], "sampleCount": 3, "heldSeconds": 60, "updatedAt": 0}"#.utf8)
-        try futureJSON.write(to: legacyURL)
-        XCTAssertEqual(try voices.migrateLegacyFile(in: directory), .invalid)
-        XCTAssertNil(voices.load())
-        XCTAssertEqual(try Data(contentsOf: legacyURL), futureJSON)
-
-        // Valid legacy you.json migrates into encrypted SQLite and is removed
-        let legacy = UserVoice(embedding: [3, 4], sampleCount: 4, heldSeconds: 28, updatedAt: Date(timeIntervalSince1970: 5_000))
-        try JSONEncoder().encode(legacy).write(to: legacyURL)
-        XCTAssertEqual(try voices.migrateLegacyFile(in: directory), .migrated)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path))
-        let loaded = try XCTUnwrap(voices.load())
-        XCTAssertEqual(loaded.sampleCount, 4)
-        XCTAssertEqual(loaded.heldSeconds, 28)
-        XCTAssertEqual(loaded.embedding.map { ($0 * 1000).rounded() / 1000 }, [0.6, 0.8])
-        XCTAssertEqual(try voices.migrateLegacyFile(in: directory), .none)
     }
 }
