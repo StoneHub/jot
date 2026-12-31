@@ -398,6 +398,7 @@ public actor SpeechPipeline {
         if let streaming = engine as? any StreamingRecognitionEngine {
             return try await inferStreaming(job, engine: streaming, tuning: tuning, begin: begin)
         }
+        if job.isLiveDictation { lastSpeaker = nil }
         let recognitionPlan = recognitionWindow.plan(sessionID: job.sessionID, offset: job.offset,
             newSamples: job.samples, isFinal: job.isFinal)
         let recognitionSamples = recognitionPlan.samples
@@ -445,7 +446,7 @@ public actor SpeechPipeline {
         let gate = Float(settings.double(JotSettings.speechGate))
         let speechProbability = speechActivity.maxProbability(from: recognitionPlan.commitStart, to: windowEnd)
         let heardSpeech = (speechProbability ?? 0) >= gate
-        if heardSpeech {
+        if !job.isLiveDictation && heardSpeech {
             let audio = speakerFeed.releaseForSpeech(job.samples)
             if !audio.isEmpty {
                 if let customDiarize {
@@ -489,20 +490,36 @@ public actor SpeechPipeline {
         var segments: [Transcript] = []
         var wordsByTranscript: [String: [AttributedWord]] = [:]
         if !words.isEmpty {
-            let attributed = words.map { word -> AttributedWord in
-                let start = recognitionPlan.bufferOffset + word.startTime - job.offset
-                let end = recognitionPlan.bufferOffset + word.endTime - job.offset
-                let frame = Int((job.offset - baseOffset + (start + end) / 2) / 0.08)
-                return AttributedWord(text: word.word, start: start, end: end, probabilities: probabilities[frame] ?? [])
+            if job.isLiveDictation {
+                lastSpeaker = nil
+                let attributed = words.map { word -> AttributedWord in
+                    let start = recognitionPlan.bufferOffset + word.startTime - job.offset
+                    let end = recognitionPlan.bufferOffset + word.endTime - job.offset
+                    return AttributedWord(text: word.word, start: start, end: end, probabilities: [])
+                }
+                let start = attributed.map(\.start).min() ?? 0
+                let end = max(start, attributed.map(\.end).max() ?? AudioClock.seconds(samples: job.samples.count))
+                let segment = Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
+                    startSeconds: job.offset + start, endSeconds: job.offset + end,
+                    text: text, speakerID: nil, mode: "ambient")
+                segments = [segment]
+                wordsByTranscript = [segment.id: attributed]
+            } else {
+                let attributed = words.map { word -> AttributedWord in
+                    let start = recognitionPlan.bufferOffset + word.startTime - job.offset
+                    let end = recognitionPlan.bufferOffset + word.endTime - job.offset
+                    let frame = Int((job.offset - baseOffset + (start + end) / 2) / 0.08)
+                    return AttributedWord(text: word.word, start: start, end: end, probabilities: probabilities[frame] ?? [])
+                }
+                let turns = TranscriptGrouping.turns(attributed, tuning: tuning, continuing: lastSpeaker)
+                if let final = turns.last?.speaker, final != "overlap" { lastSpeaker = final }
+                segments = turns.map { turn in
+                    Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
+                        startSeconds: job.offset + turn.start, endSeconds: job.offset + turn.end,
+                        text: turn.text, speakerID: turn.speaker, mode: "ambient")
+                }
+                wordsByTranscript = Dictionary(uniqueKeysWithValues: zip(segments, turns).map { ($0.id, Array(attributed[$1.wordRange])) })
             }
-            let turns = TranscriptGrouping.turns(attributed, tuning: tuning, continuing: lastSpeaker)
-            if let final = turns.last?.speaker, final != "overlap" { lastSpeaker = final }
-            segments = turns.map { turn in
-                Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
-                    startSeconds: job.offset + turn.start, endSeconds: job.offset + turn.end,
-                    text: turn.text, speakerID: turn.speaker, mode: "ambient")
-            }
-            wordsByTranscript = Dictionary(uniqueKeysWithValues: zip(segments, turns).map { ($0.id, Array(attributed[$1.wordRange])) })
         }
         if segments.isEmpty {
             segments = [Transcript(sessionID: job.sessionID, startedAt: job.startedAt, startSeconds: job.offset,
@@ -520,7 +537,13 @@ public actor SpeechPipeline {
         begin: Date
     ) async throws -> SpeechOutput {
         let jobEnd = job.offset + AudioClock.seconds(samples: job.samples.count)
-        let newAudioAudible = !job.samples.isEmpty && (
+        if job.isLiveDictation { lastSpeaker = nil }
+        let hadActiveStream = await engine.hasActiveStream
+        // Single-speaker live-tap dictation slices every 200 ms. Once speech has opened the
+        // stream, `hadActiveStream` keeps it open until `job.isFinal`, so Silero VAD is only
+        // needed before onset, and Sortformer diarization is never needed for live-tap slices.
+        let needsVAD = !(job.isLiveDictation && hadActiveStream)
+        let newAudioAudible = needsVAD && !job.samples.isEmpty && (
             job.keepsFillers
             || AudioLevel.loudestWindowRMS(job.samples) >= Float(settings.double(JotSettings.silenceLevel))
         )
@@ -548,9 +571,9 @@ public actor SpeechPipeline {
             }
         }
         let gate = Float(settings.double(JotSettings.speechGate))
-        let speechProbability = speechActivity.maxProbability(from: job.offset, to: jobEnd)
+        let speechProbability = needsVAD ? speechActivity.maxProbability(from: job.offset, to: jobEnd) : nil
         let heardSpeech = (speechProbability ?? 0) >= gate
-        if heardSpeech {
+        if !job.isLiveDictation && heardSpeech {
             let audio = speakerFeed.releaseForSpeech(job.samples)
             if !audio.isEmpty {
                 if let customDiarize {
@@ -580,7 +603,6 @@ public actor SpeechPipeline {
             unfinalizedStart: streamUnfinalizedStart
         )
         probabilities = probabilities.filter { $0.key >= keepFrom }
-        let hadActiveStream = await engine.hasActiveStream
         guard heardSpeech || hadActiveStream else {
             if job.isLiveDictation && !job.samples.isEmpty {
                 let take = min(job.samples.count, Self.livePreRollMaxSamples)
@@ -643,20 +665,35 @@ public actor SpeechPipeline {
         var segments: [Transcript] = []
         var wordsByTranscript: [String: [AttributedWord]] = [:]
         if !words.isEmpty {
-            let attributed = words.map { word -> AttributedWord in
-                let start = word.startTime - job.offset
-                let end = word.endTime - job.offset
-                let frame = Int(((word.startTime + word.endTime) / 2 - baseOffset) / 0.08)
-                return AttributedWord(text: word.word, start: start, end: end, probabilities: probabilities[frame] ?? [])
+            if job.isLiveDictation {
+                let attributed = words.map { word -> AttributedWord in
+                    let start = word.startTime - job.offset
+                    let end = word.endTime - job.offset
+                    return AttributedWord(text: word.word, start: start, end: end, probabilities: [])
+                }
+                let start = attributed.map(\.start).min() ?? 0
+                let end = max(start, attributed.map(\.end).max() ?? AudioClock.seconds(samples: job.samples.count))
+                let segment = Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
+                    startSeconds: job.offset + start, endSeconds: job.offset + end,
+                    text: text, speakerID: nil, mode: "ambient")
+                segments = [segment]
+                wordsByTranscript = [segment.id: attributed]
+            } else {
+                let attributed = words.map { word -> AttributedWord in
+                    let start = word.startTime - job.offset
+                    let end = word.endTime - job.offset
+                    let frame = Int(((word.startTime + word.endTime) / 2 - baseOffset) / 0.08)
+                    return AttributedWord(text: word.word, start: start, end: end, probabilities: probabilities[frame] ?? [])
+                }
+                let turns = TranscriptGrouping.turns(attributed, tuning: tuning, continuing: lastSpeaker)
+                if let final = turns.last?.speaker, final != "overlap" { lastSpeaker = final }
+                segments = turns.map { turn in
+                    Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
+                        startSeconds: job.offset + turn.start, endSeconds: job.offset + turn.end,
+                        text: turn.text, speakerID: turn.speaker, mode: "ambient")
+                }
+                wordsByTranscript = Dictionary(uniqueKeysWithValues: zip(segments, turns).map { ($0.id, Array(attributed[$1.wordRange])) })
             }
-            let turns = TranscriptGrouping.turns(attributed, tuning: tuning, continuing: lastSpeaker)
-            if let final = turns.last?.speaker, final != "overlap" { lastSpeaker = final }
-            segments = turns.map { turn in
-                Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
-                    startSeconds: job.offset + turn.start, endSeconds: job.offset + turn.end,
-                    text: turn.text, speakerID: turn.speaker, mode: "ambient")
-            }
-            wordsByTranscript = Dictionary(uniqueKeysWithValues: zip(segments, turns).map { ($0.id, Array(attributed[$1.wordRange])) })
         }
         return SpeechOutput(transcripts: segments, text: text, processingSeconds: Date().timeIntervalSince(begin), wordsByTranscript: wordsByTranscript, speechProbability: speechProbability)
     }
