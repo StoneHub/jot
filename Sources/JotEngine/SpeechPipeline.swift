@@ -424,19 +424,7 @@ public actor SpeechPipeline {
         )
         if newAudioAudible {
             do {
-                let chunkProbabilities: [Float]
-                if let customDetectSpeech {
-                    chunkProbabilities = try await customDetectSpeech(job.samples)
-                } else if let vad {
-                    chunkProbabilities = try await vad.process(job.samples).map(\.probability)
-                } else {
-                    chunkProbabilities = []
-                }
-                speechActivity.record(
-                    offset: job.offset,
-                    sampleCount: job.samples.count,
-                    probabilities: chunkProbabilities
-                )
+                try await recordSpeechActivity(for: job)
             } catch {
                 // Held, not lost: the model's frames stay on the session clock after a failed job.
                 speakerFeed.holdQuiet(job.samples)
@@ -446,30 +434,7 @@ public actor SpeechPipeline {
         let gate = Float(settings.double(JotSettings.speechGate))
         let speechProbability = speechActivity.maxProbability(from: recognitionPlan.commitStart, to: windowEnd)
         let heardSpeech = (speechProbability ?? 0) >= gate
-        if !job.isLiveDictation && heardSpeech {
-            let audio = speakerFeed.releaseForSpeech(job.samples)
-            if !audio.isEmpty {
-                if let customDiarize {
-                    for entry in try customDiarize(audio) {
-                        probabilities[speakerFeed.sessionFrame(forModelFrame: entry.frame)] = entry.probabilities
-                    }
-                } else if let diarizer {
-                    diarizer.addAudio(audio)
-                    while let update = try diarizer.process() {
-                        try Task.checkCancellation()
-                        let chunk = update.chunkResult
-                        for frame in 0..<chunk.finalizedFrameCount {
-                            probabilities[speakerFeed.sessionFrame(forModelFrame: chunk.startFrame + frame)] = (0..<4).map { chunk.probability(speaker: $0, frame: frame, numSpeakers: 4) }
-                        }
-                        for frame in 0..<chunk.tentativeFrameCount {
-                            probabilities[speakerFeed.sessionFrame(forModelFrame: chunk.tentativeStartFrame + frame)] = (0..<4).map { chunk.tentativeProbability(speaker: $0, frame: frame, numSpeakers: 4) }
-                        }
-                    }
-                }
-            }
-        } else {
-            speakerFeed.holdQuiet(job.samples)
-        }
+        try updateDiarization(for: job, heardSpeech: heardSpeech)
         let keepFrom = Self.probabilityRetentionStartFrame(jobOffset: job.offset, baseOffset: baseOffset)
         probabilities = probabilities.filter { $0.key >= keepFrom }
         guard heardSpeech else {
@@ -487,40 +452,13 @@ public actor SpeechPipeline {
         speechActivity.prune(before: recognitionPlan.commitEnd)
         recognitionPlanResolved = true
         guard !text.isEmpty else { return SpeechOutput(transcripts: [], text: "", processingSeconds: Date().timeIntervalSince(begin), speechProbability: speechProbability) }
-        var segments: [Transcript] = []
-        var wordsByTranscript: [String: [AttributedWord]] = [:]
-        if !words.isEmpty {
-            if job.isLiveDictation {
-                lastSpeaker = nil
-                let attributed = words.map { word -> AttributedWord in
-                    let start = recognitionPlan.bufferOffset + word.startTime - job.offset
-                    let end = recognitionPlan.bufferOffset + word.endTime - job.offset
-                    return AttributedWord(text: word.word, start: start, end: end, probabilities: [])
-                }
-                let start = attributed.map(\.start).min() ?? 0
-                let end = max(start, attributed.map(\.end).max() ?? AudioClock.seconds(samples: job.samples.count))
-                let segment = Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
-                    startSeconds: job.offset + start, endSeconds: job.offset + end,
-                    text: text, speakerID: nil, mode: "ambient")
-                segments = [segment]
-                wordsByTranscript = [segment.id: attributed]
-            } else {
-                let attributed = words.map { word -> AttributedWord in
-                    let start = recognitionPlan.bufferOffset + word.startTime - job.offset
-                    let end = recognitionPlan.bufferOffset + word.endTime - job.offset
-                    let frame = Int((job.offset - baseOffset + (start + end) / 2) / 0.08)
-                    return AttributedWord(text: word.word, start: start, end: end, probabilities: probabilities[frame] ?? [])
-                }
-                let turns = TranscriptGrouping.turns(attributed, tuning: tuning, continuing: lastSpeaker)
-                if let final = turns.last?.speaker, final != "overlap" { lastSpeaker = final }
-                segments = turns.map { turn in
-                    Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
-                        startSeconds: job.offset + turn.start, endSeconds: job.offset + turn.end,
-                        text: turn.text, speakerID: turn.speaker, mode: "ambient")
-                }
-                wordsByTranscript = Dictionary(uniqueKeysWithValues: zip(segments, turns).map { ($0.id, Array(attributed[$1.wordRange])) })
-            }
-        }
+        var (segments, wordsByTranscript) = buildSegments(
+            words: words,
+            text: text,
+            job: job,
+            tuning: tuning,
+            wordTimeOffset: recognitionPlan.bufferOffset
+        )
         if segments.isEmpty {
             segments = [Transcript(sessionID: job.sessionID, startedAt: job.startedAt, startSeconds: job.offset,
                 endSeconds: job.offset + Double(job.samples.count) / 16000, text: text, speakerID: nil, mode: "ambient")]
@@ -549,19 +487,7 @@ public actor SpeechPipeline {
         )
         if newAudioAudible {
             do {
-                let chunkProbabilities: [Float]
-                if let customDetectSpeech {
-                    chunkProbabilities = try await customDetectSpeech(job.samples)
-                } else if let vad {
-                    chunkProbabilities = try await vad.process(job.samples).map(\.probability)
-                } else {
-                    chunkProbabilities = []
-                }
-                speechActivity.record(
-                    offset: job.offset,
-                    sampleCount: job.samples.count,
-                    probabilities: chunkProbabilities
-                )
+                try await recordSpeechActivity(for: job)
             } catch {
                 speakerFeed.holdQuiet(job.samples)
                 await engine.resetStream()
@@ -573,30 +499,7 @@ public actor SpeechPipeline {
         let gate = Float(settings.double(JotSettings.speechGate))
         let speechProbability = needsVAD ? speechActivity.maxProbability(from: job.offset, to: jobEnd) : nil
         let heardSpeech = (speechProbability ?? 0) >= gate
-        if !job.isLiveDictation && heardSpeech {
-            let audio = speakerFeed.releaseForSpeech(job.samples)
-            if !audio.isEmpty {
-                if let customDiarize {
-                    for entry in try customDiarize(audio) {
-                        probabilities[speakerFeed.sessionFrame(forModelFrame: entry.frame)] = entry.probabilities
-                    }
-                } else if let diarizer {
-                    diarizer.addAudio(audio)
-                    while let update = try diarizer.process() {
-                        try Task.checkCancellation()
-                        let chunk = update.chunkResult
-                        for frame in 0..<chunk.finalizedFrameCount {
-                            probabilities[speakerFeed.sessionFrame(forModelFrame: chunk.startFrame + frame)] = (0..<4).map { chunk.probability(speaker: $0, frame: frame, numSpeakers: 4) }
-                        }
-                        for frame in 0..<chunk.tentativeFrameCount {
-                            probabilities[speakerFeed.sessionFrame(forModelFrame: chunk.tentativeStartFrame + frame)] = (0..<4).map { chunk.tentativeProbability(speaker: $0, frame: frame, numSpeakers: 4) }
-                        }
-                    }
-                }
-            }
-        } else {
-            speakerFeed.holdQuiet(job.samples)
-        }
+        try updateDiarization(for: job, heardSpeech: heardSpeech)
         let keepFrom = Self.probabilityRetentionStartFrame(
             jobOffset: job.offset,
             baseOffset: baseOffset,
@@ -662,39 +565,94 @@ public actor SpeechPipeline {
         guard !text.isEmpty else {
             return SpeechOutput(transcripts: [], text: "", processingSeconds: Date().timeIntervalSince(begin), speechProbability: speechProbability)
         }
-        var segments: [Transcript] = []
-        var wordsByTranscript: [String: [AttributedWord]] = [:]
-        if !words.isEmpty {
-            if job.isLiveDictation {
-                let attributed = words.map { word -> AttributedWord in
-                    let start = word.startTime - job.offset
-                    let end = word.endTime - job.offset
-                    return AttributedWord(text: word.word, start: start, end: end, probabilities: [])
+        let (segments, wordsByTranscript) = buildSegments(
+            words: words,
+            text: text,
+            job: job,
+            tuning: tuning,
+            wordTimeOffset: 0
+        )
+        return SpeechOutput(transcripts: segments, text: text, processingSeconds: Date().timeIntervalSince(begin), wordsByTranscript: wordsByTranscript, speechProbability: speechProbability)
+    }
+
+    private func recordSpeechActivity(for job: AudioJob) async throws {
+        let chunkProbabilities: [Float]
+        if let customDetectSpeech {
+            chunkProbabilities = try await customDetectSpeech(job.samples)
+        } else if let vad {
+            chunkProbabilities = try await vad.process(job.samples).map(\.probability)
+        } else {
+            chunkProbabilities = []
+        }
+        speechActivity.record(
+            offset: job.offset,
+            sampleCount: job.samples.count,
+            probabilities: chunkProbabilities
+        )
+    }
+
+    private func updateDiarization(for job: AudioJob, heardSpeech: Bool) throws {
+        guard !job.isLiveDictation && heardSpeech else {
+            speakerFeed.holdQuiet(job.samples)
+            return
+        }
+        let audio = speakerFeed.releaseForSpeech(job.samples)
+        guard !audio.isEmpty else { return }
+        if let customDiarize {
+            for entry in try customDiarize(audio) {
+                probabilities[speakerFeed.sessionFrame(forModelFrame: entry.frame)] = entry.probabilities
+            }
+        } else if let diarizer {
+            diarizer.addAudio(audio)
+            while let update = try diarizer.process() {
+                try Task.checkCancellation()
+                let chunk = update.chunkResult
+                for frame in 0..<chunk.finalizedFrameCount {
+                    probabilities[speakerFeed.sessionFrame(forModelFrame: chunk.startFrame + frame)] = (0..<4).map { chunk.probability(speaker: $0, frame: frame, numSpeakers: 4) }
                 }
-                let start = attributed.map(\.start).min() ?? 0
-                let end = max(start, attributed.map(\.end).max() ?? AudioClock.seconds(samples: job.samples.count))
-                let segment = Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
-                    startSeconds: job.offset + start, endSeconds: job.offset + end,
-                    text: text, speakerID: nil, mode: "ambient")
-                segments = [segment]
-                wordsByTranscript = [segment.id: attributed]
-            } else {
-                let attributed = words.map { word -> AttributedWord in
-                    let start = word.startTime - job.offset
-                    let end = word.endTime - job.offset
-                    let frame = Int(((word.startTime + word.endTime) / 2 - baseOffset) / 0.08)
-                    return AttributedWord(text: word.word, start: start, end: end, probabilities: probabilities[frame] ?? [])
+                for frame in 0..<chunk.tentativeFrameCount {
+                    probabilities[speakerFeed.sessionFrame(forModelFrame: chunk.tentativeStartFrame + frame)] = (0..<4).map { chunk.tentativeProbability(speaker: $0, frame: frame, numSpeakers: 4) }
                 }
-                let turns = TranscriptGrouping.turns(attributed, tuning: tuning, continuing: lastSpeaker)
-                if let final = turns.last?.speaker, final != "overlap" { lastSpeaker = final }
-                segments = turns.map { turn in
-                    Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
-                        startSeconds: job.offset + turn.start, endSeconds: job.offset + turn.end,
-                        text: turn.text, speakerID: turn.speaker, mode: "ambient")
-                }
-                wordsByTranscript = Dictionary(uniqueKeysWithValues: zip(segments, turns).map { ($0.id, Array(attributed[$1.wordRange])) })
             }
         }
-        return SpeechOutput(transcripts: segments, text: text, processingSeconds: Date().timeIntervalSince(begin), wordsByTranscript: wordsByTranscript, speechProbability: speechProbability)
+    }
+
+    private func buildSegments(
+        words: [WordTiming],
+        text: String,
+        job: AudioJob,
+        tuning: TranscriptionTuning,
+        wordTimeOffset: Double
+    ) -> ([Transcript], [String: [AttributedWord]]) {
+        guard !words.isEmpty else { return ([], [:]) }
+        if job.isLiveDictation {
+            lastSpeaker = nil
+            let attributed = words.map { word -> AttributedWord in
+                let start = wordTimeOffset + word.startTime - job.offset
+                let end = wordTimeOffset + word.endTime - job.offset
+                return AttributedWord(text: word.word, start: start, end: end, probabilities: [])
+            }
+            let start = attributed.map(\.start).min() ?? 0
+            let end = max(start, attributed.map(\.end).max() ?? AudioClock.seconds(samples: job.samples.count))
+            let segment = Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
+                startSeconds: job.offset + start, endSeconds: job.offset + end,
+                text: text, speakerID: nil, mode: "ambient")
+            return ([segment], [segment.id: attributed])
+        }
+        let attributed = words.map { word -> AttributedWord in
+            let start = wordTimeOffset + word.startTime - job.offset
+            let end = wordTimeOffset + word.endTime - job.offset
+            let frame = Int(((wordTimeOffset + (word.startTime + word.endTime) / 2) - baseOffset) / 0.08)
+            return AttributedWord(text: word.word, start: start, end: end, probabilities: probabilities[frame] ?? [])
+        }
+        let turns = TranscriptGrouping.turns(attributed, tuning: tuning, continuing: lastSpeaker)
+        if let final = turns.last?.speaker, final != "overlap" { lastSpeaker = final }
+        let segments = turns.map { turn in
+            Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
+                startSeconds: job.offset + turn.start, endSeconds: job.offset + turn.end,
+                text: turn.text, speakerID: turn.speaker, mode: "ambient")
+        }
+        let wordsByTranscript = Dictionary(uniqueKeysWithValues: zip(segments, turns).map { ($0.id, Array(attributed[$1.wordRange])) })
+        return (segments, wordsByTranscript)
     }
 }

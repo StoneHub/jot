@@ -447,35 +447,57 @@ public final class DictationCoordinator {
         }
     }
 
-    private func finishQuietLiveAttempt(id: String, ticket runTicket: UUID, throughOffset: Double,
-                                        inFlightDelivery: Task<Void, Never>?) async {
-        defer {
-            if ticket == runTicket {
-                liveDeliveryTask = nil
-                isLiveMode = false
-                isPending = false
-                attemptEndOffset = nil
-                liveQueue.removeAll()
-                volatileCommitter.reset()
-                receivedLiveStreamEmission = false
-                recovery.clearIfSessionDeleted(attemptID: id)
-                recoveryTask = nil
-            }
-        }
-        if let inFlightDelivery { await inFlightDelivery.value }
-        guard let started = recovery.currentAttempt, started.id == id else { return }
+    private func resetLiveSession(attemptID: String, ticket runTicket: UUID, discardTarget: Bool, clearDeliveryTask: Bool) {
+        guard ticket == runTicket else { return }
+        if discardTarget { input.discardTarget() }
+        if clearDeliveryTask { liveDeliveryTask = nil }
+        isLiveMode = false
+        isPending = false
+        attemptEndOffset = nil
+        liveQueue.removeAll()
+        volatileCommitter.reset()
+        receivedLiveStreamEmission = false
+        recovery.clearIfSessionDeleted(attemptID: attemptID)
+        recoveryTask = nil
+    }
+
+    private func recordTiming(_ timing: Timing) {
+        let job = timing.job
+        recordPerformance(job)
+        let latency: [UsageCounter] = job.outcome == .completed ? [.dictationLatency(.init(seconds: job.completionSeconds))] : []
+        library.countUsage([.dictation(job.outcome)] + latency)
+    }
+
+    /// Waits for recognition through `throughOffset`, marks a stalled gap if needed, and re-verifies the attempt
+    /// was not deleted while waiting.
+    private func awaitRecognizedAttempt(id: String, throughOffset: Double) async -> (attempt: DictationAttempt, stalled: Bool, holdSeconds: Double)? {
+        guard let started = recovery.currentAttempt, started.id == id else { return nil }
+        let holdSeconds = max(0, (started.endedAt ?? started.startedAt).timeIntervalSince(started.startedAt))
         let stalled = !(await transcriber.waitUntilProcessed(sessionID: started.sessionID, through: throughOffset))
         if stalled { recovery.markStalledGap() }
         guard await recovery.isCurrentAfterDeletion(id, session: started.sessionID),
-              var attempt = recovery.currentAttempt, attempt.id == id else { return }
+              let attempt = recovery.currentAttempt, attempt.id == id else { return nil }
+        return (attempt, stalled, holdSeconds)
+    }
+
+    private func drainLiveQueue(into buffer: inout LiveDictationBuffer) -> String {
+        var delta = ""
+        while !liveQueue.isEmpty {
+            let chunk = buffer.append(liveQueue.removeFirst())
+            if !chunk.isEmpty { delta += chunk }
+        }
+        return delta
+    }
+
+    private func finishQuietLiveAttempt(id: String, ticket runTicket: UUID, throughOffset: Double,
+                                        inFlightDelivery: Task<Void, Never>?) async {
+        defer { resetLiveSession(attemptID: id, ticket: runTicket, discardTarget: false, clearDeliveryTask: true) }
+        if let inFlightDelivery { await inFlightDelivery.value }
+        guard let ready = await awaitRecognizedAttempt(id: id, throughOffset: throughOffset) else { return }
+        var attempt = ready.attempt
 
         var combined = liveBuffer
-        var undelivered = ""
-        while !liveQueue.isEmpty {
-            let nextChunk = liveQueue.removeFirst()
-            let delta = combined.append(nextChunk)
-            if !delta.isEmpty { undelivered += delta }
-        }
+        let undelivered = drainLiveQueue(into: &combined)
         let fullText = combined.fullText
         if fullText.isEmpty {
             recovery.discardCurrentTap()
@@ -501,42 +523,17 @@ public final class DictationCoordinator {
 
     private func finishLiveAttempt(id: String, ticket runTicket: UUID, throughOffset: Double,
                                    releasedAt released: Double, submit: SubmitKey?) async {
-        defer {
-            if ticket == runTicket {
-                input.discardTarget()
-                isLiveMode = false
-                isPending = false
-                attemptEndOffset = nil
-                liveQueue.removeAll()
-                volatileCommitter.reset()
-                receivedLiveStreamEmission = false
-                recovery.clearIfSessionDeleted(attemptID: id)
-                recoveryTask = nil
-            }
-        }
+        defer { resetLiveSession(attemptID: id, ticket: runTicket, discardTarget: true, clearDeliveryTask: false) }
         defer { if !isActive && ticket == runTicket { highlight.hide() } }
         var timing = Timing(released: released)
-        defer {
-            let job = timing.job
-            recordPerformance(job)
-            let latency: [UsageCounter] = job.outcome == .completed ? [.dictationLatency(.init(seconds: job.completionSeconds))] : []
-            library.countUsage([.dictation(job.outcome)] + latency)
-        }
+        defer { recordTiming(timing) }
         if let liveDeliveryTask { await liveDeliveryTask.value }
-        guard let started = recovery.currentAttempt, started.id == id else { return }
-        timing.holdSeconds = max(0, (started.endedAt ?? started.startedAt).timeIntervalSince(started.startedAt))
-        let stalled = !(await transcriber.waitUntilProcessed(sessionID: started.sessionID, through: throughOffset))
-        if stalled { recovery.markStalledGap() }
+        guard let ready = await awaitRecognizedAttempt(id: id, throughOffset: throughOffset) else { return }
+        var attempt = ready.attempt
+        timing.holdSeconds = ready.holdSeconds
         timing.recognitionSeconds = timing.sinceRelease
-        guard await recovery.isCurrentAfterDeletion(id, session: started.sessionID),
-              var attempt = recovery.currentAttempt, attempt.id == id else { return }
 
-        var tailDelta = ""
-        while !liveQueue.isEmpty {
-            let nextChunk = liveQueue.removeFirst()
-            let delta = liveBuffer.append(nextChunk)
-            if !delta.isEmpty { tailDelta += delta }
-        }
+        let tailDelta = drainLiveQueue(into: &liveBuffer)
 
         var deliveredVerified = !liveBuffer.fullText.isEmpty && liveAllVerified
         if !tailDelta.isEmpty {
@@ -602,23 +599,17 @@ public final class DictationCoordinator {
         defer { if !isActive && recovery.currentAttempt?.id == id { highlight.hide() } }
         // Every released hold records one timing; one that never finishes is recorded as cancelled.
         var timing = Timing(released: released)
-        defer {
-            let job = timing.job
-            recordPerformance(job)
-            let latency: [UsageCounter] = job.outcome == .completed ? [.dictationLatency(.init(seconds: job.completionSeconds))] : []
-            library.countUsage([.dictation(job.outcome)] + latency)
-        }
-        guard let started = recovery.currentAttempt, started.id == id else { return }
-        timing.holdSeconds = max(0, (started.endedAt ?? started.startedAt).timeIntervalSince(started.startedAt))
+        defer { recordTiming(timing) }
         // A stalled recognizer keeps the rest of the hold queued for a restart; what it answered so far is saved for review, as after a gap.
-        let stalled = !(await transcriber.waitUntilProcessed(sessionID: started.sessionID, through: throughOffset))
-        if stalled { recovery.markStalledGap() }
+        guard let ready = await awaitRecognizedAttempt(id: id, throughOffset: throughOffset) else { return }
+        var attempt = ready.attempt
+        let stalled = ready.stalled
+        let sessionID = attempt.sessionID
+        timing.holdSeconds = ready.holdSeconds
         timing.recognitionSeconds = timing.sinceRelease
-        guard await recovery.isCurrentAfterDeletion(id, session: started.sessionID),
-              var attempt = recovery.currentAttempt, attempt.id == id else { return }
         do {
             let raw = try await recovery.readRecoveryText(for: attempt)
-            guard await recovery.isCurrentAfterDeletion(id, session: started.sessionID) else { return }
+            guard await recovery.isCurrentAfterDeletion(id, session: sessionID) else { return }
             let prepared = DictationCleanup.prepare(raw, vocabulary: vocabulary)
             var text = prepared.text
             if settings.bool(JotDefaultsKey.cleanUpDictation), prepared.needsProseCleanup, !text.isEmpty {
@@ -628,7 +619,7 @@ public final class DictationCoordinator {
                 timing.cleanupSeconds = max(0, Timing.now - began)
                 timing.cleanupOutcome = cleaned.outcome.rawValue
             }
-            guard await recovery.isCurrentAfterDeletion(id, session: started.sessionID) else { return }
+            guard await recovery.isCurrentAfterDeletion(id, session: sessionID) else { return }
             attempt.text = text
             attempt.hasGap = recovery.attemptHadGap
             attempt.updatedAt = now()
@@ -650,7 +641,7 @@ public final class DictationCoordinator {
                 attempt.state = .ready
                 guard try await recovery.persistTransition(attempt) else { return }
                 await recovery.appendDictationHistoryRow(for: attempt)
-                guard await recovery.isCurrentAfterDeletion(id, session: started.sessionID) else { return }
+                guard await recovery.isCurrentAfterDeletion(id, session: sessionID) else { return }
                 if let delivery = await deliverAttempt(attempt) {
                     timing.deliverySeconds = delivery.seconds
                     timing.finish(delivery.outcome, at: delivery.finishedUptime)

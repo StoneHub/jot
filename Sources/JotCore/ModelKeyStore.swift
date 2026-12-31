@@ -5,15 +5,18 @@ import Security
 /// UserDefaults, `jot settings`, diagnostics or logs.
 public enum ModelKeyStore {
     static let service = "space.jot.app.model-key"
+    private static func addAttributes() -> [String: Any] {
+        [
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecAttrLabel as String: "Jot model API key",
+        ]
+    }
 
     // MARK: Provider-scoped API
 
     public static func key(forProviderID id: String) -> String? {
-        var query = baseQuery(account: id)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
+        let result = KeychainItem.read(query: baseQuery(account: id))
+        guard result.status == errSecSuccess, let data = result.data else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
@@ -38,20 +41,12 @@ public enum ModelKeyStore {
     public static func save(_ key: String, forProviderID id: String) -> Bool {
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return remove(forProviderID: id) }
-        let data = Data(key.utf8)
-        let status = SecItemUpdate(baseQuery(account: id) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
-        if status == errSecSuccess { return true }
-        guard status == errSecItemNotFound else { return false }
-        var item = baseQuery(account: id)
-        item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        item[kSecAttrLabel as String] = "Jot model API key"
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+        return KeychainItem.upsert(Data(key.utf8), query: baseQuery(account: id), addAttributes: addAttributes()).status == errSecSuccess
     }
 
     @discardableResult
     public static func remove(forProviderID id: String) -> Bool {
-        let status = SecItemDelete(baseQuery(account: id) as CFDictionary)
+        let status = KeychainItem.delete(query: baseQuery(account: id))
         return status == errSecSuccess || status == errSecItemNotFound
     }
 

@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import SQLCipher
 
@@ -10,3 +11,4 @@ public enum StoreCheckAccess {
         try db.locked { try db.execute(sql) }
     }
 }
+#endif
