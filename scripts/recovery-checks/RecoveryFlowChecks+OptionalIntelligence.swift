@@ -53,6 +53,37 @@ extension RecoveryFlowChecks {
                          "Review restarted capture or inserted saved speech")
             service.shutdown()
         }
-        print("PASS: Apple Intelligence opt-out and every unavailable reason preserve dictation, raw text and paused read-only recovery without generation.")
+        // Verify provider toggle-off & custom removal surface route resets without silently editing routes on disabled edits.
+        let suiteName = "jot-provider-reset-" + UUID().uuidString
+        let providerDefaults = UserDefaults(suiteName: suiteName)!
+        defer { providerDefaults.removePersistentDomain(forName: suiteName) }
+        let providerSettings = JotSettings(defaults: providerDefaults)
+        let providerService = SpeechService(dependencies: .init(
+            infer: { _, _, _ in SpeechOutput(transcripts: [], text: "", processingSeconds: 0) },
+            deliver: { _, _ in throw DictationInput.InputError.targetChanged },
+            now: { Date() },
+            hasProviderKey: { _ in false }, readProviderKey: { _ in nil },
+            saveProviderKey: { _, _ in true }, removeProviderKey: { _ in true }
+        ), settings: providerSettings)
+        defer { providerService.shutdown() }
+        var gemini = providerService.providerCatalog.entry(id: ProviderEntry.geminiID)!
+        gemini.enabled = true
+        precondition(providerService.updateProvider(gemini) == nil, "Enabling a provider should not report a route reset")
+        providerService.setRoute(ProviderEntry.geminiID, for: .cleanup)
+        gemini.enabled = false
+        let disabledNotice = providerService.updateProvider(gemini)
+        precondition(disabledNotice?.contains("turned off") == true && providerService.route(for: .cleanup) == ProviderEntry.appleID,
+                     "Disabling a routed provider did not reset route with notice: \(String(describing: disabledNotice))")
+        // Editing a disabled provider must not silently overwrite a route set via CLI/settings.
+        providerService.setRoute(ProviderEntry.geminiID, for: .notes)
+        gemini.model = "gemini-2.5-flash"
+        precondition(providerService.updateProvider(gemini) == nil && providerService.route(for: .notes) == ProviderEntry.geminiID,
+                     "Editing a disabled provider unexpectedly modified feature routes")
+        let custom = providerService.addCustomProvider(name: "oMLX Local", endpoint: "http://localhost:8000/v1", model: "qwen")
+        providerService.setRoute(custom.id, for: .suggestions)
+        let removedNotice = providerService.removeCustomProvider(id: custom.id)
+        precondition(removedNotice?.contains("removed") == true && providerService.route(for: .suggestions) == ProviderEntry.appleID,
+                     "Removing a routed custom provider did not reset route with notice: \(String(describing: removedNotice))")
+        print("PASS: Apple Intelligence opt-out, provider route-reset notices, and every unavailable reason preserve dictation, raw text and paused read-only recovery without generation.")
     }
 }

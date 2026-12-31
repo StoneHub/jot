@@ -99,10 +99,13 @@ final class UsageCounterTests: XCTestCase {
 
     func testFeaturesCountOnlySwitchesThatAreOn() throws {
         let defaults = MemoryDefaults()
-        for feature in UsageCounter.Feature.allCases { defaults.set(false, forKey: feature.settingKey) }
+        for feature in UsageCounter.Feature.allCases {
+            if let key = feature.settingKey { defaults.set(false, forKey: key) }
+        }
         defaults.set(true, forKey: JotDefaultsKey.typoFixEnabled)
-        defaults.set(true, forKey: JotSettings.customModelForNotes)
-        XCTAssertEqual(UsageCounter.features(in: JotSettings(defaults: defaults)).map(\.name), ["feature.typoFix", "feature.customModelForNotes"])
+        let settings = JotSettings(defaults: defaults)
+        settings.setRoute(ProviderEntry.geminiID, for: .notes)
+        XCTAssertEqual(UsageCounter.features(in: settings).map(\.name), ["feature.typoFix", "feature.customModelForNotes"])
     }
 
     func testInsertionPathsMapToCounters() {

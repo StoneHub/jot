@@ -94,15 +94,19 @@ extension SpeechService {
         settingChanged(feature.routeKey)
     }
 
-    /// Updates a provider entry. Disabling a provider resets any feature routes pointing to it back to Apple Intelligence.
-    public func updateProvider(_ entry: ProviderEntry) {
+    /// Updates a provider entry. Turning an enabled provider off resets any feature routes pointing to it
+    /// back to Apple Intelligence and returns a summary notice when any route changed.
+    @discardableResult
+    public func updateProvider(_ entry: ProviderEntry) -> String? {
         var catalog = settings.providerCatalog
+        let wasEnabled = catalog.entry(id: entry.id)?.enabled ?? false
         catalog.upsert(entry)
         settings.setProviderCatalog(catalog)
-        if !entry.enabled {
-            resetRoutesPointing(to: entry.id)
-        }
+        let resetFeatures = (!entry.enabled && wasEnabled) ? resetRoutesPointing(to: entry.id) : []
+        let message = Self.routeResetNotice(providerName: entry.trimmedName, action: "turned off", features: resetFeatures)
+        if let message { notice = message }
         settingChanged(JotSettings.providersConfig)
+        return message
     }
 
     /// Adds a new custom OpenAI-compatible HTTP endpoint and returns its created entry.
@@ -118,14 +122,26 @@ extension SpeechService {
         return entry
     }
 
-    /// Removes a custom endpoint, clears its Keychain key, and resets any feature routes pointing to it back to Apple Intelligence.
-    public func removeCustomProvider(id: String) {
+    /// Removes a custom endpoint, clears its Keychain key, resets any feature routes pointing to it back to
+    /// Apple Intelligence, and returns a summary notice when any route changed.
+    @discardableResult
+    public func removeCustomProvider(id: String) -> String? {
         var catalog = settings.providerCatalog
+        let removedName = catalog.entry(id: id)?.trimmedName ?? "Custom endpoint"
         catalog.removeCustom(id: id)
         _ = dependencies.removeProviderKey(id)
         settings.setProviderCatalog(catalog)
-        resetRoutesPointing(to: id)
+        let resetFeatures = resetRoutesPointing(to: id)
+        let message = Self.routeResetNotice(providerName: removedName, action: "removed", features: resetFeatures)
+        if let message { notice = message }
         settingChanged(JotSettings.providersConfig)
+        return message
+    }
+
+    private static func routeResetNotice(providerName: String, action: String, features: [ChosenModel.Feature]) -> String? {
+        guard !features.isEmpty else { return nil }
+        let names = features.map(\.title).joined(separator: ", ")
+        return "\(providerName) \(action) — switched \(names) back to Apple Intelligence."
     }
 
     public func hasAPIKey(for entry: ProviderEntry) -> Bool {
@@ -179,10 +195,14 @@ extension SpeechService {
         }
     }
 
-    private func resetRoutesPointing(to providerID: String) {
+    @discardableResult
+    private func resetRoutesPointing(to providerID: String) -> [ChosenModel.Feature] {
+        var reset: [ChosenModel.Feature] = []
         for feature in ChosenModel.Feature.allCases where settings.route(for: feature) == providerID {
             settings.setRoute(ProviderEntry.appleID, for: feature)
+            reset.append(feature)
         }
+        return reset
     }
     /// Blank or oversized text is refused, so the field shows the saved value again.
     private func saveText(_ key: String, _ value: String) {

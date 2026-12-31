@@ -55,26 +55,6 @@ public enum ModelKeyStore {
         return status == errSecSuccess || status == errSecItemNotFound
     }
 
-    // MARK: Legacy format-scoped compatibility
-
-    public static func key(for format: RemoteModelConfiguration.Format) -> String? {
-        key(forProviderID: format.rawValue)
-    }
-
-    public static func hasKey(for format: RemoteModelConfiguration.Format) -> Bool {
-        hasKey(forProviderID: format.rawValue)
-    }
-
-    @discardableResult
-    public static func save(_ key: String, for format: RemoteModelConfiguration.Format) -> Bool {
-        save(key, forProviderID: format.rawValue)
-    }
-
-    @discardableResult
-    public static func remove(for format: RemoteModelConfiguration.Format) -> Bool {
-        remove(forProviderID: format.rawValue)
-    }
-
     private static func baseQuery(account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }

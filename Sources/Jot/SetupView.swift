@@ -435,7 +435,7 @@ struct SetupView: View {
                         isOn: $service.suggestionsEnabled, available: intelligenceAvailable)
             SetupToggle(title: "Clean up listening", detail: "Makes live speech and meetings more readable. The recognized text is kept when cleanup cannot run.",
                         isOn: $service.cleanUpTranscriptions, available: intelligenceAvailable)
-            SetupToggle(title: "Clean up dictation", detail: "Cleans a dictation before inserting it. Off is faster.",
+            SetupToggle(title: "Clean up dictation", detail: "Cleans a held dictation before inserting it. Off is faster.",
                         isOn: $service.cleanUpDictation, available: intelligenceAvailable)
             Text("Change these later in General.").font(.callout).foregroundStyle(.secondary)
         }

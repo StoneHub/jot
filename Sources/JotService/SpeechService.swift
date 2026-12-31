@@ -219,6 +219,7 @@ public final class SpeechService: ObservableObject {
     private let heldBackCard = SuggestionCard()
     private var heldBackHide: Task<Void, Never>?
     @Published public private(set) var cleanupAvailability = TranscriptCleanup.availability
+    @Published public private(set) var isLowPowerMode = LowPowerListening.isOn
 
     private var shortcutStateReady = false
     func refreshShortcutEligibility() {
@@ -495,9 +496,14 @@ public final class SpeechService: ObservableObject {
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.refreshCapabilities() }
         })
-        // Low Power Mode changes the drain cadence; the chunk length is read at each drain.
+        // Low Power Mode changes the drain cadence and pauses live cleanup; the chunk length is read at each drain.
         observers.append(NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.scheduleTimer() }
+            Task { @MainActor in
+                guard let self else { return }
+                let lowPower = self.lowPowerMode()
+                if self.isLowPowerMode != lowPower { self.isLowPowerMode = lowPower }
+                self.scheduleTimer()
+            }
         })
         let center = NSWorkspace.shared.notificationCenter
         observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
@@ -697,6 +703,8 @@ public final class SpeechService: ObservableObject {
     func refreshCapabilities() {
         lastCapabilityCheckTime = dependencies.now()
         refreshPermissions()
+        let lowPower = lowPowerMode()
+        if isLowPowerMode != lowPower { isLowPowerMode = lowPower }
         let availability = modelAvailability(.cleanup)
         if cleanupAvailability != availability {
             cleanupAvailability = availability
@@ -1130,6 +1138,7 @@ public final class SpeechService: ObservableObject {
 
     public func beginRecoveryVerification(store: TranscriptStore, startedAt: Date = Date()) {
         lowPowerMode = { false }
+        isLowPowerMode = false
         if let token = lifecycle.beginStart() { _ = lifecycle.finishStart(token, succeeded: true) }
         library.store = store
         speakers.tuningAudioKey = store.tuningAudioKey
