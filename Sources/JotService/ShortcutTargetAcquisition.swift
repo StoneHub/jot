@@ -17,6 +17,14 @@ struct ShortcutTargetAcquisition {
     let frontmostAppName: String
     let ownPID: pid_t
 
+    /// Progressive wake-poll schedule and total wall-clock budget (250 ms) so Electron/Chromium apps
+    /// that expose their accessibility tree quickly return immediately while slow AX probes cannot stretch
+    /// total acquisition time past the delivery wait budget.
+    static let wakePollDelays: [Duration] = [
+        .milliseconds(20), .milliseconds(30), .milliseconds(50), .milliseconds(75), .milliseconds(75)
+    ]
+    static let wakePollBudget: Duration = .milliseconds(250)
+
     func acquire() async throws -> AcquiredTarget {
         if let (sysPID, sysField) = DictationInput.systemWideFocusedField(timeout: 0.05), sysPID != ownPID {
             AXUIElementSetMessagingTimeout(sysField, 0.05)
@@ -41,10 +49,42 @@ struct ShortcutTargetAcquisition {
             return AcquiredTarget(pid: pid, field: AccessibilityElement(value: field), isNonActivating: false)
         } catch DictationInput.InputError.noTextField {
             DictationInput.wakeAccessibility(pid)
-            try await Task.sleep(nanoseconds: 250_000_000)
-            let field = try focusedEditable(in: application)
+            let field = try await Self.pollAfterWake {
+                try self.focusedEditable(in: application)
+            }
             return AcquiredTarget(pid: pid, field: AccessibilityElement(value: field), isNonActivating: false)
         }
+    }
+
+    static func pollAfterWake<T>(
+        isolation: isolated (any Actor)? = #isolation,
+        delays: [Duration] = wakePollDelays,
+        budget: Duration = wakePollBudget,
+        now: () -> ContinuousClock.Instant = { ContinuousClock.now },
+        sleep: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        probe: () throws -> T
+    ) async throws -> T {
+        let deadline = now().advanced(by: budget)
+        var lastError: Error?
+        var probed = false
+        for delay in delays {
+            let remaining = now().duration(to: deadline)
+            if remaining <= .zero { break }
+            try await sleep(min(delay, remaining))
+            probed = true
+            do {
+                return try probe()
+            } catch let error as DictationInput.InputError {
+                guard case .noTextField = error else { throw error }
+                lastError = error
+            }
+            if now() >= deadline { break }
+        }
+        if !probed {
+            return try probe()
+        }
+        if let lastError { throw lastError }
+        return try probe()
     }
 
     private func focusedEditable(in application: AXUIElement) throws -> AXUIElement {

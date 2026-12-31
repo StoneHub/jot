@@ -227,10 +227,6 @@ public final class DictationInput {
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                if let front = NSWorkspace.shared.frontmostApplication {
-                    let pid = front.processIdentifier
-                    Task.detached { Self.wakeAccessibility(pid) }
-                }
                 self?.focusChanged()
                 self?.onFieldActivity?()
             }
@@ -241,10 +237,6 @@ public final class DictationInput {
         }
         mouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleGlobalMouseDown() }
-        }
-        if let front = NSWorkspace.shared.frontmostApplication {
-            let pid = front.processIdentifier
-            Task.detached { Self.wakeAccessibility(pid) }
         }
         isEnabled = true
         return true
@@ -302,7 +294,63 @@ public final class DictationInput {
         observeFocus(application, pid: app.processIdentifier)
     }
 
-    /// Electron and Chromium apps keep their accessibility tree off until asked. The first failed look wakes it and looks once more.
+    /// Captures the focused editable field synchronously when already exposed, or wakes
+    /// Electron/Chromium accessibility on demand and polls progressively before failing (#358).
+    func captureTargetOnDemand() async throws {
+        do {
+            try captureTarget()
+            return
+        } catch InputError.noTextField {
+            // Fall through to on-demand wake + progressive poll off the main actor.
+        }
+        clearTarget()
+        guard Self.accessibilityGranted else { throw InputError.accessibilityRequired }
+        let generation = targetGeneration
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let frontmostPID: pid_t? = frontmost.flatMap { $0.processIdentifier == ownPID ? nil : $0.processIdentifier }
+        let frontmostName = frontmost.flatMap { $0.processIdentifier == ownPID ? nil : ($0.bundleIdentifier ?? $0.localizedName ?? "unknown app") }
+            ?? "no other app in front"
+        let ticket = ShortcutTargetTicket(generation: generation, pid: frontmost?.processIdentifier)
+        let acquisition = ShortcutTargetAcquisition(frontmostPID: frontmostPID, frontmostAppName: frontmostName, ownPID: ownPID)
+        let detached = Task.detached(priority: .userInitiated) {
+            try await acquisition.acquire()
+        }
+        let acquired = try await withTaskCancellationHandler {
+            try await detached.value
+        } onCancel: {
+            detached.cancel()
+        }
+        try Task.checkCancellation()
+        guard ticket.accepts(generation: targetGeneration,
+                             frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                             targetPID: acquired.pid,
+                             isNonActivating: acquired.isNonActivating) else {
+            throw InputError.targetChanged
+        }
+        let candidate = Target(pid: acquired.pid, field: acquired.field.value, isNonActivating: acquired.isNonActivating)
+        let application = AXUIElementCreateApplication(acquired.pid)
+        AXUIElementSetMessagingTimeout(application, 0.005)
+        observeFocus(application, pid: acquired.pid)
+        do {
+            try await confirmCurrent(candidate, generation: generation)
+            try Task.checkCancellation()
+        } catch {
+            if targetGeneration == generation { removeFocusObserver() }
+            throw error
+        }
+        guard ticket.accepts(generation: targetGeneration,
+                             frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                             targetPID: acquired.pid,
+                             isNonActivating: acquired.isNonActivating) else {
+            if targetGeneration == generation { removeFocusObserver() }
+            throw InputError.targetChanged
+        }
+        target = candidate
+        lastTargetLoss = nil
+    }
+
+    /// Reads the currently focused editable field synchronously; callers that need Electron/Chromium wake use `captureTargetOnDemand()` or `ShortcutTargetAcquisition`.
     private func editableField(in application: AXUIElement, of app: NSRunningApplication) throws -> AXUIElement {
         let name = app.bundleIdentifier ?? app.localizedName ?? "unknown app"
         guard let field = Self.focusedField(application) else {
@@ -489,13 +537,6 @@ public final class DictationInput {
         let frontmostName = frontmost.flatMap { $0.processIdentifier == ownPID ? nil : ($0.bundleIdentifier ?? $0.localizedName ?? "unknown app") }
             ?? "no other app in front"
         let ticket = ShortcutTargetTicket(generation: generation, pid: frontmost?.processIdentifier)
-        if let frontmostPID {
-            let application = AXUIElementCreateApplication(frontmostPID)
-            // Registration and final identity validation run on main; the detached
-            // acquisition has its own application reference with a longer budget.
-            AXUIElementSetMessagingTimeout(application, 0.005)
-            observeFocus(application, pid: frontmostPID)
-        }
         let acquisition = ShortcutTargetAcquisition(frontmostPID: frontmostPID, frontmostAppName: frontmostName, ownPID: ownPID)
         let acquisitionTask = Task.detached(priority: .userInitiated) {
             try await acquisition.acquire()
@@ -505,7 +546,8 @@ public final class DictationInput {
             let result = await acquisitionTask.result
             guard let self, self.targetGeneration == ticket.generation else { return }
             // The acquisition stays pending until the field is confirmed, so a quick release waits for it in `insert`
-            // and a click or key press meanwhile still invalidates the press.
+            // and a click, typing, or app switch meanwhile still invalidates the press. Register the AX focus observer
+            // only after acquisition returns so Chromium's initial wake notification does not cancel its own press.
             do {
                 let acquired = try result.get()
                 guard ticket.accepts(generation: self.targetGeneration,
@@ -513,11 +555,9 @@ public final class DictationInput {
                                      targetPID: acquired.pid,
                                      isNonActivating: acquired.isNonActivating) else { return }
                 let candidate = Target(pid: acquired.pid, field: acquired.field.value, isNonActivating: acquired.isNonActivating)
-                if acquired.isNonActivating {
-                    let panelApp = AXUIElementCreateApplication(acquired.pid)
-                    AXUIElementSetMessagingTimeout(panelApp, 0.005)
-                    self.observeFocus(panelApp, pid: acquired.pid)
-                }
+                let observedApp = AXUIElementCreateApplication(acquired.pid)
+                AXUIElementSetMessagingTimeout(observedApp, 0.005)
+                self.observeFocus(observedApp, pid: acquired.pid)
                 try await self.confirmCurrent(candidate, generation: ticket.generation)
                 guard ticket.accepts(generation: self.targetGeneration,
                                      frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
