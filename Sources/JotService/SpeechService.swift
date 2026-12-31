@@ -1138,6 +1138,7 @@ public final class SpeechService: ObservableObject {
 
     public func beginRecoveryVerification(store: TranscriptStore, startedAt: Date = Date()) {
         lowPowerMode = { false }
+        isLowPowerMode = false
         if let token = lifecycle.beginStart() { _ = lifecycle.finishStart(token, succeeded: true) }
         library.store = store
         speakers.tuningAudioKey = store.tuningAudioKey

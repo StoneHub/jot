@@ -203,13 +203,13 @@ struct ProvidersSettings: View {
                         }
                     },
                     onEnableExpand: {
+                        routeResetMessage = nil
                         withAnimation(.easeInOut(duration: 0.16)) {
                             _ = expandedIDs.insert(entry.id)
                         }
                     },
-                    onRoutesReset: { providerName, features in
-                        let names = features.map(\.title).joined(separator: ", ")
-                        routeResetMessage = "\(providerName) turned off — switched \(names) back to Apple Intelligence."
+                    onRoutesReset: { message in
+                        routeResetMessage = message
                     }
                 )
             }
@@ -255,7 +255,7 @@ private struct ProviderRowView: View {
     let isExpanded: Bool
     let toggleExpanded: () -> Void
     let onEnableExpand: () -> Void
-    let onRoutesReset: (String, [ChosenModel.Feature]) -> Void
+    let onRoutesReset: (String) -> Void
 
     @State private var name = ""
     @State private var endpoint = ""
@@ -325,8 +325,7 @@ private struct ProviderRowView: View {
                 set: { newValue in
                     var updated = entry
                     updated.enabled = newValue
-                    let reset = service.updateProvider(updated)
-                    if !reset.isEmpty { onRoutesReset(entry.trimmedName, reset) }
+                    if let message = service.updateProvider(updated) { onRoutesReset(message) }
                     if newValue && isExpandable { onEnableExpand() }
                 }
             ))
@@ -496,7 +495,7 @@ private struct ProviderRowView: View {
         HStack(spacing: 10) {
             if entry.isCustom {
                 Button("Remove endpoint", role: .destructive) {
-                    service.removeCustomProvider(id: entry.id)
+                    if let message = service.removeCustomProvider(id: entry.id) { onRoutesReset(message) }
                 }
                 .controlSize(.small)
             }

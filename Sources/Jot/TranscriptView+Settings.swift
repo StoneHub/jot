@@ -178,7 +178,7 @@ extension TranscriptView {
             SettingToggle(title: "Mute built-in speakers", info: "Mutes the built-in speakers while you hold the shortcut, then restores their previous state. Other outputs are unchanged. Media keeps playing silently.",
                           isOn: $service.muteSpeakersDuringDictation)
             RowDivider()
-            SettingToggle(title: cleanupTitle, info: cleanupInfo("Runs a cleanup pass on held dictations before inserting text. Live-tap dictation streams directly without LLM cleanup. Off is faster."),
+            SettingToggle(title: cleanupTitle, info: cleanupInfo("Runs a cleanup pass on held dictations before inserting text. Text dictated live with a 🎤 tap is not cleaned. Off is faster."),
                           isOn: $service.cleanUpDictation, unavailable: service.cleanupAvailability != .available)
         }
     }
