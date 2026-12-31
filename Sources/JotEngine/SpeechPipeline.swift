@@ -457,7 +457,10 @@ public actor SpeechPipeline {
             text: text,
             job: job,
             tuning: tuning,
-            wordTimeOffset: recognitionPlan.bufferOffset
+            wordTimeOffset: recognitionPlan.bufferOffset,
+            frameForWord: { _, start, end in
+                Int((job.offset - baseOffset + (start + end) / 2) / 0.08)
+            }
         )
         if segments.isEmpty {
             segments = [Transcript(sessionID: job.sessionID, startedAt: job.startedAt, startSeconds: job.offset,
@@ -570,7 +573,10 @@ public actor SpeechPipeline {
             text: text,
             job: job,
             tuning: tuning,
-            wordTimeOffset: 0
+            wordTimeOffset: 0,
+            frameForWord: { word, _, _ in
+                Int(((word.startTime + word.endTime) / 2 - baseOffset) / 0.08)
+            }
         )
         return SpeechOutput(transcripts: segments, text: text, processingSeconds: Date().timeIntervalSince(begin), wordsByTranscript: wordsByTranscript, speechProbability: speechProbability)
     }
@@ -622,7 +628,8 @@ public actor SpeechPipeline {
         text: String,
         job: AudioJob,
         tuning: TranscriptionTuning,
-        wordTimeOffset: Double
+        wordTimeOffset: Double,
+        frameForWord: (WordTiming, Double, Double) -> Int
     ) -> ([Transcript], [String: [AttributedWord]]) {
         guard !words.isEmpty else { return ([], [:]) }
         if job.isLiveDictation {
@@ -642,7 +649,7 @@ public actor SpeechPipeline {
         let attributed = words.map { word -> AttributedWord in
             let start = wordTimeOffset + word.startTime - job.offset
             let end = wordTimeOffset + word.endTime - job.offset
-            let frame = Int(((wordTimeOffset + (word.startTime + word.endTime) / 2) - baseOffset) / 0.08)
+            let frame = frameForWord(word, start, end)
             return AttributedWord(text: word.word, start: start, end: end, probabilities: probabilities[frame] ?? [])
         }
         let turns = TranscriptGrouping.turns(attributed, tuning: tuning, continuing: lastSpeaker)

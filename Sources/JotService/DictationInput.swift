@@ -337,7 +337,7 @@ public final class DictationInput {
     /// Registers the AX focus observer after acquisition completes (so Chromium's initial wake notification does not
     /// cancel its own press) and confirms the target is still current and owned by `ticket`.
     private func confirmObservedTarget(
-        _ acquired: ShortcutTargetAcquisition.Acquired,
+        _ acquired: AcquiredTarget,
         ticket: ShortcutTargetTicket,
         checkCancellation: Bool
     ) async throws -> Target? {
