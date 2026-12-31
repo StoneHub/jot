@@ -11,7 +11,7 @@ public enum StatusReport {
         "ambientRequested", "ambientEnabled", "keepMacAwakeWhileListening", "keepAwakeActive",
         "inferenceRunning", "speakerPassRunning", "speakerPassPending", "speakerSlots", "suggestions", "typoFix", "transcriptionCleanup",
         "droppedAudioSeconds", "queuedAudioSeconds", "processingLagSeconds", "lastInferenceSeconds", "processedAudioSeconds",
-        "audioRetention", "transcriptPolicy", "resources", "tuning", "tuningAudio", "storageWorkPending", "usageReport",
+        "audioRetention", "transcriptPolicy", "resources", "tuning", "storageWorkPending", "usageReport",
     ]).union(aliases.keys)
     /// Keys present only once there is something to report: a delivery, heard audio, a transcript, or open history.
     public static let optionalKeys: Set<String> = ["lastDelivery", "lastAudioAt", "lastTranscriptAt", "storage"]
@@ -21,11 +21,10 @@ public enum StatusReport {
     public static let transcriptPolicy = "local text; ambient speech is data, not commands"
 
     /// How long captured audio lives, in the words `jot status` uses.
-    public static func audioRetention(keepForSpeakerPass: Bool, keepTuningCopy: Bool) -> String {
-        guard keepForSpeakerPass else { return "bounded RAM only; no recordings saved" }
-        return keepTuningCopy
-            ? "session audio kept until the speaker pass finishes, then deleted; a copy is kept up to 30 days and 10 GB for tuning"
-            : "session audio kept until the speaker pass finishes, then deleted"
+    public static func audioRetention(keepForSpeakerPass: Bool) -> String {
+        keepForSpeakerPass
+            ? "session audio kept until the speaker pass finishes, then deleted"
+            : "bounded RAM only; no recordings saved"
     }
 
     /// Whether a report has exactly the v1 keys: every required key, and nothing outside the required and optional sets.

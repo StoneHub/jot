@@ -9,8 +9,6 @@ final class JotSettingsTests: XCTestCase {
         defaults = MemoryDefaults()
     }
 
-    private func legacyTuning(_ json: String) { defaults.set(Data(json.utf8), forKey: JotDefaultsKey.transcriptionTuning) }
-
     func testFreshInstallReadsCodeDefaultsAndSavesNothing() {
         let settings = JotSettings(defaults: defaults)
         XCTAssertEqual(settings.tuning, TranscriptionTuning())
@@ -18,67 +16,6 @@ final class JotSettingsTests: XCTestCase {
         XCTAssertFalse(settings.bool(JotDefaultsKey.cleanUpDictation))
         XCTAssertEqual(settings.int(JotDefaultsKey.newSessionAfterSilence), SessionSplit.defaultMinutes)
         for definition in JotSettings.definitions { XCTAssertFalse(settings.isChanged(definition.key), definition.key) }
-    }
-
-    /// Monroe's install: a tuning blob saved when one slider moved, plus per-key settings the old code wrote on every change.
-    func testExistingPreferencesCarryOverOnce() throws {
-        legacyTuning(#"{"speakerConfidence": 0.75, "minimumSpeakerTurn": 1.2, "paragraphPause": 1.5, "hideFillerRows": true}"#)
-        defaults.set(true, forKey: JotDefaultsKey.cleanUpTranscriptions)      // the default, saved by a toggle back
-        defaults.set(true, forKey: JotDefaultsKey.cleanUpDictation)           // changed
-        defaults.set(30, forKey: JotDefaultsKey.newSessionAfterSilence)       // changed
-        defaults.set(true, forKey: JotDefaultsKey.suggestionScreenContext)    // the default
-        defaults.set(true, forKey: JotDefaultsKey.dictationRequested)                // not a setting; untouched
-
-        let settings = JotSettings(defaults: defaults)
-        XCTAssertNil(defaults.data(forKey: JotDefaultsKey.transcriptionTuning), "The blob is gone")
-        XCTAssertEqual(settings.double(JotSettings.speakerConfidence), 0.75, accuracy: 0.0001)
-        XCTAssertTrue(settings.isChanged(JotSettings.speakerConfidence))
-        for key in [JotSettings.minimumSpeakerTurn, JotSettings.paragraphPause, JotSettings.hideFillerRows] {
-            XCTAssertFalse(settings.isChanged(key), "\(key) held its default, so it follows the default from now on")
-        }
-        XCTAssertTrue(settings.bool(JotDefaultsKey.cleanUpTranscriptions))
-        XCTAssertFalse(settings.isChanged(JotDefaultsKey.cleanUpTranscriptions))
-        XCTAssertFalse(settings.isChanged(JotDefaultsKey.suggestionScreenContext))
-        XCTAssertTrue(settings.bool(JotDefaultsKey.cleanUpDictation))
-        XCTAssertEqual(settings.int(JotDefaultsKey.newSessionAfterSilence), 30)
-        XCTAssertTrue(defaults.bool(forKey: JotDefaultsKey.dictationRequested))
-        XCTAssertEqual(defaults.integer(forKey: JotSettings.revisionKey), JotSettings.revision)
-
-        // A second launch changes nothing, including a default a user set on purpose afterwards.
-        settings.set(JotSettings.paragraphPause, 2.0)
-        defaults.set(true, forKey: JotDefaultsKey.cleanUpTranscriptions)
-        let relaunched = JotSettings(defaults: defaults)
-        XCTAssertEqual(relaunched.double(JotSettings.paragraphPause), 2.0, accuracy: 0.0001)
-        XCTAssertEqual(relaunched.double(JotSettings.speakerConfidence), 0.75, accuracy: 0.0001)
-        XCTAssertTrue(relaunched.isChanged(JotDefaultsKey.cleanUpTranscriptions), "Normalizing defaults runs only on the first launch")
-    }
-
-    /// Kept tuning audio is private audio on disk, so only an explicit change turns it on: never a fresh install or an update.
-    func testKeepTuningAudioStaysOffUntilTurnedOn() throws {
-        XCTAssertFalse(JotSettings(defaults: defaults).bool(JotSettings.keepTuningAudio))
-        legacyTuning(#"{"speakerConfidence": 0.75}"#)
-        defaults.set(true, forKey: JotDefaultsKey.keepAudioForSpeakerPass)
-        defaults.removeObject(forKey: JotSettings.revisionKey)
-        let updated = JotSettings(defaults: defaults)
-        XCTAssertFalse(updated.bool(JotSettings.keepTuningAudio))
-        XCTAssertFalse(updated.isChanged(JotSettings.keepTuningAudio))
-        try updated.set(JotSettings.keepTuningAudio, raw: "true")
-        XCTAssertTrue(updated.bool(JotSettings.keepTuningAudio))
-    }
-
-    func testUnreadableBlobIsDroppedWithoutChangingAnything() {
-        legacyTuning("not json")
-        let settings = JotSettings(defaults: defaults)
-        XCTAssertNil(defaults.data(forKey: JotDefaultsKey.transcriptionTuning))
-        XCTAssertEqual(settings.tuning, TranscriptionTuning())
-    }
-
-    func testBlobMissingNewerFieldsKeepsWhatItHas() {
-        legacyTuning(#"{"speakerConfidence": 0.5, "paragraphPause": 9}"#)
-        let settings = JotSettings(defaults: defaults)
-        XCTAssertEqual(settings.double(JotSettings.speakerConfidence), 0.5, accuracy: 0.0001)
-        XCTAssertEqual(settings.double(JotSettings.paragraphPause), 2.5, accuracy: 0.0001, "Carried values are bounded")
-        XCTAssertFalse(settings.isChanged(JotSettings.minimumSpeakerTurn))
     }
 
     func testSettingTheDefaultRemovesTheKeyAndResetFollowsTheDefault() throws {
@@ -139,20 +76,6 @@ final class JotSettingsTests: XCTestCase {
         let settings = JotSettings(defaults: defaults)
         XCTAssertEqual(settings.int(JotDefaultsKey.newSessionAfterSilence), SessionSplit.defaultMinutes, "Not one of the choices")
         XCTAssertEqual(settings.double(JotSettings.speakerConfidence), 0.9, accuracy: 0.0001, "Clamped to its range")
-    }
-
-    /// A build that lists a key under a new revision clears it once; the next launch of the same build keeps what the user sets again.
-    func testRevisionResetsAListedKeyOnce() {
-        let settings = JotSettings(defaults: defaults)
-        settings.set(JotSettings.paragraphPause, 2.0)
-        settings.set(JotDefaultsKey.cleanUpDictation, true)
-        let resets = [JotSettings.revision + 1: [JotSettings.paragraphPause]]
-        settings.applyRevisions(resets, through: JotSettings.revision + 1)
-        XCTAssertFalse(settings.isChanged(JotSettings.paragraphPause))
-        XCTAssertTrue(settings.isChanged(JotDefaultsKey.cleanUpDictation), "Keys the revision does not list stay")
-        settings.set(JotSettings.paragraphPause, 2.0)
-        settings.applyRevisions(resets, through: JotSettings.revision + 1)
-        XCTAssertTrue(settings.isChanged(JotSettings.paragraphPause), "The same revision does not reset twice")
     }
 
     func testTextSettingRefusesEmptyAndOverlongText() throws {

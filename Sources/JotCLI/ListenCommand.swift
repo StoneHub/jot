@@ -84,7 +84,7 @@ struct ListenCommand {
                     continue
                 }
                 if current.hasMore { continue } // quiet-gap never fires between pages
-                let status = try call(.speechControls) as? [String: Any] // mode only; speech.status also counts storage and tuning audio
+                let status = try call(.speechControls) as? [String: Any] // mode only; speech.status also counts storage
                 guard !expired() else { return }
                 let isPaused = status?["mode"] as? String == "paused"
                 if isPaused, !paused {

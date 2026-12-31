@@ -171,7 +171,7 @@ final class LibraryRowsTests: XCTestCase {
             let folder = directory.appendingPathComponent("seeded-\(ambientCount)")
             let store = try TranscriptStore(directory: folder, key: .scratch)
             try seedEncrypted(ambientCount: ambientCount, dictationCount: dictationCount, into: store)
-            XCTAssertFalse(try StoreEncryption.isPlaintext(folder.appendingPathComponent("transcripts.sqlite3")),
+            XCTAssertFalse(try TranscriptStore.isPlaintext(folder.appendingPathComponent("transcripts.sqlite3")),
                            "Seeded store must remain encrypted on disk")
 
             // Verify query plans use the dictation partial index for both count and page reads.

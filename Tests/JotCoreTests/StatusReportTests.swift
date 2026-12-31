@@ -4,7 +4,7 @@ import XCTest
 final class StatusReportTests: XCTestCase {
     /// The v1 key set clients read. Changing it is a contract change: update the CLI help, MCP descriptions and this list together.
     func testVersionOneKeysAreStable() {
-        XCTAssertEqual(StatusReport.keys.count, 40)
+        XCTAssertEqual(StatusReport.keys.count, 39)
         for key in ["mode", "models", "microphoneRunning", "ambientEnabled", "dictationEnabled", "fnEnabled", "fnRequested", "notice", "version"] {
             XCTAssertTrue(StatusReport.keys.contains(key), key)
         }
@@ -24,8 +24,7 @@ final class StatusReportTests: XCTestCase {
     }
 
     func testAudioRetentionWording() {
-        XCTAssertEqual(StatusReport.audioRetention(keepForSpeakerPass: false, keepTuningCopy: true), "bounded RAM only; no recordings saved")
-        XCTAssertEqual(StatusReport.audioRetention(keepForSpeakerPass: true, keepTuningCopy: false), "session audio kept until the speaker pass finishes, then deleted")
-        XCTAssertTrue(StatusReport.audioRetention(keepForSpeakerPass: true, keepTuningCopy: true).hasSuffix("a copy is kept up to 30 days and 10 GB for tuning"))
+        XCTAssertEqual(StatusReport.audioRetention(keepForSpeakerPass: false), "bounded RAM only; no recordings saved")
+        XCTAssertEqual(StatusReport.audioRetention(keepForSpeakerPass: true), "session audio kept until the speaker pass finishes, then deleted")
     }
 }

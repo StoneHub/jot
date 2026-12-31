@@ -14,12 +14,8 @@ public final class SpeechService: ObservableObject {
         setNotice: { [unowned self] in notice = $0 }, relabelsWillChange: { [unowned self] in objectWillChange.send() },
         isSessionSettled: { [weak self] in self?.sessionIsSettled($0) ?? true },
         isApplyingPass: { [weak self] in self?.speakers.isApplyingPass($0) ?? false })
-    public lazy var speakers: SpeakerRecognizer = {
-        let recognizer = SpeakerRecognizer(pass: pipeline.speakerPass, owner: self, library: library, settings: settings,
-            recordEvent: { [unowned self] in recordEvent($0, $1, duration: $2, session: $3) }, setNotice: { [unowned self] in notice = $0 })
-        recognizer.tuningAudioDirectory = dependencies.dataDirectory().appendingPathComponent("tuning-audio", isDirectory: true)
-        return recognizer
-    }()
+    public lazy var speakers: SpeakerRecognizer = SpeakerRecognizer(pass: pipeline.speakerPass, owner: self, library: library, settings: settings,
+        recordEvent: { [unowned self] in recordEvent($0, $1, duration: $2, session: $3) }, setNotice: { [unowned self] in notice = $0 })
     public lazy var dictation: DictationCoordinator = DictationCoordinator(owner: self, timeline: timeline, library: library,
         cleanup: cleanup, transcriber: transcriber, input: input, settings: settings,
         deliver: { [weak self] input, text in
@@ -413,7 +409,6 @@ public final class SpeechService: ObservableObject {
         resourceReadout.refresh()
         let directory = dependencies.dataDirectory()
         timeline.sessionAudioDirectory = directory.appendingPathComponent("audio", isDirectory: true)
-        speakers.tuningAudioDirectory = directory.appendingPathComponent("tuning-audio", isDirectory: true)
         do { vocabulary = try vocabularyPreferences.load() }
         catch { vocabularyLoadError = "Could not load vocabulary. Saved entries were preserved. " + error.localizedDescription }
         do {
@@ -428,16 +423,7 @@ public final class SpeechService: ObservableObject {
             try await dictation.finalizeInterruptedAttempts()
             speakers.speakerStore = try await storeExecutor.perform { try SpeakerPassStore(sharing: opened) }
             speakers.peopleStore = try await storeExecutor.perform { try PeopleStore(sharing: opened) }; speakers.refreshPeople()
-            speakers.tuningAudioKey = opened.tuningAudioKey
-            let voiceStore = try await storeExecutor.perform { try UserVoiceStore(sharing: opened) }
-            speakers.userVoiceStore = voiceStore
-            do {
-                if try await storeExecutor.perform({ try voiceStore.migrateLegacyFile(in: directory) }) == .invalid {
-                    recordEvent(.processingError, "Could not migrate \(UserVoiceStore.fileName); the existing file was left in place.")
-                }
-            } catch {
-                recordEvent(.processingError, "Could not migrate \(UserVoiceStore.fileName): \(error.localizedDescription)")
-            }
+            speakers.userVoiceStore = try await storeExecutor.perform { try UserVoiceStore(sharing: opened) }
             speakers.loadUserVoice()
             if dependencies.startLocalServer {
                 let service = LocalServiceServer(observer: { [weak self] call in
@@ -458,9 +444,6 @@ public final class SpeechService: ObservableObject {
             for stale in SessionAudioFile.discardStale(except: timeline.sessionID, in: timeline.sessionAudioDirectory) {
                 recordEvent(.audioDiscarded, "Session audio left by an earlier run was deleted.", session: stale)
             }
-            await speakers.migrateTuningAudio()
-            // Whether or not keepTuningAudio is on now: turning it off deletes nothing, so kept files age out here.
-            await speakers.pruneTuningAudio()
             guard !recording.isQuitting else { return }
             meetingTitle = updateHandoff.takeMeetingTitle()
             capture.watchDevices()
@@ -478,7 +461,6 @@ public final class SpeechService: ObservableObject {
             speakers.speakerStore = nil
             speakers.peopleStore = nil
             speakers.userVoiceStore = nil
-            speakers.tuningAudioKey = nil
             input.disable()
             dictationEnabled = false
             capture.stop()
@@ -1141,7 +1123,6 @@ public final class SpeechService: ObservableObject {
         isLowPowerMode = false
         if let token = lifecycle.beginStart() { _ = lifecycle.finishStart(token, succeeded: true) }
         library.store = store
-        speakers.tuningAudioKey = store.tuningAudioKey
         mutateRecording { $0.enterListeningForVerification() }
         timeline.beginSession(at: startedAt, withAudio: false)
     }

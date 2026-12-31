@@ -8,7 +8,7 @@ Updated December 2026 (post-0.3.9). [AGENTS.md](../AGENTS.md) governs delivery a
 
 Shipped baseline:
 - Core architecture & modules: direct owners in `JotService` (#401), `RecordingLifecycle` state machine with loud-closed startup failures and bounded Quit draining, `DictationRecovery` separated from delivery, shared `FieldAssist` lifecycle across suggestions and typo fixes, `JotEngine` (#220) with `RecognitionEngine` seam (#367), `JotLabCore` extracted with `jot-lab` unbundled (#406), Swift 6 complete strict concurrency, and direct `FoundationModels` calls (#391).
-- Storage & privacy: encrypted SQLite history (#369) over one shared serialized `SQLiteConnection` with typed helpers, an explicit migration ladder, and `transcript_dictation_time` partial indexing (#413); encrypted ephemeral session audio, tuning audio, and `user_voice` (#400); scaled incremental dictation recovery and materialized session summaries (#208/#209 via #407); whole-day opt-out guards in anonymous usage analytics; and unsupported-database preservation (#205).
+- Storage & privacy: encrypted SQLite format-9 history (#369) over one shared serialized `SQLiteConnection` with typed helpers and `transcript_dictation_time` partial indexing (#413); encrypted ephemeral session audio and `user_voice` (#400); scaled incremental dictation recovery and materialized session summaries (#208/#209 via #407); whole-day opt-out guards in anonymous usage analytics; and unsupported-database preservation (#205).
 - Audio, speakers & accuracy: speaker scoring and local accuracy gate (#218, #222 via #231/#370), dropped-words fix (#215), #219 window-length experiment (kept 3 s ambient default while keeping held-dictation recovery writes short and independent), bounded session-audio writes (#207), real-time capture/VAD/encrypted-audio hot-path hardening (#402), and bounded `jot listen` CLI (#192) plus MCP `transcripts_wait`.
 - Dictation, cleanup & assist: 🎤 (F5) key dictation alongside Fn and sentence-level typo fixes (#390), verified AX + Unicode HID insertion including empty-editor VS Code handling (#410, #411), cleanup answer-rejection validation (#393), grounded local reply suggestions (#235 via #408), and simplification cuts removing Vorssaint (#399), the suggestion evaluator (archived at `archive/suggestion-eval`, #401), window screenshots and clipboard paste fallback (#403), SQLite `SuggestionHistory` (replaced by a bounded 200-entry in-memory ring buffer, #405), and `ModelUpdate` checks (#406).
 
@@ -16,7 +16,7 @@ Shipped baseline:
 
 | Priority | Work | Reason and boundary |
 | --- | --- | --- |
-| 1 | Real-audio recognition & speaker quality | Evaluate kept tuning audio with `jot lab` before changing recognition defaults or models; preserve the 3 s live cadence unless real-audio measurements show a clear gain. |
+| 1 | Real-audio recognition & speaker quality | Evaluate lab sets and separately recorded WAV/M4A files with `jot lab` before changing recognition defaults or models; preserve the 3 s live cadence unless real-audio measurements show a clear gain. |
 | 2 | #37 mid-session speaker pass | Live speakers stay unnamed until a session ends; keep CPU overhead low when running passes during long sessions. |
 | 3 | #221 per-row speaker corrections | Allow correcting wrong speaker attributions in Sessions so real audio can score and improve speaker matching. |
 | 4 | Remaining agent-listening follow-ups (#195–#200) | Verify hook wake behavior and opt-in prompt context before expanding CLI/MCP listening surfaces. |

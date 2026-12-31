@@ -1,16 +1,8 @@
-import Darwin
 import Foundation
 
 /// The user's own voice, kept in the encrypted transcripts database on the store's shared connection. Forgetting deletes
-/// the row; labels already written into sessions stay. Pre-upgrade installs migrate `you.json` once on first launch.
+/// the row; labels already written into sessions stay.
 public final class UserVoiceStore: @unchecked Sendable {
-    public enum LegacyMigration: Equatable, Sendable {
-        case none
-        case migrated
-        case invalid
-    }
-
-    public static let fileName = "you.json"
     let db: SQLiteConnection
 
     /// Shares `store`'s connection after `store` created the `user_voice` table.
@@ -52,45 +44,6 @@ public final class UserVoiceStore: @unchecked Sendable {
         try db.locked {
             try db.execute("DELETE FROM user_voice WHERE singleton = 1")
         }
-    }
-
-    /// Migrates a pre-upgrade plaintext `you.json` file into encrypted SQLite once, then removes `you.json`.
-    /// Invalid or wrong-version files are left untouched so nothing is silently discarded.
-    @discardableResult
-    public func migrateLegacyFile(in directory: URL) throws -> LegacyMigration {
-        let url = directory.appendingPathComponent(Self.fileName, isDirectory: false)
-        var info = stat()
-        if lstat(url.path, &info) != 0 {
-            return errno == ENOENT ? .none : .invalid
-        }
-        guard (info.st_mode & S_IFMT) == S_IFREG, info.st_uid == getuid(),
-              let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(UserVoice.self, from: data),
-              decoded.version == UserVoice.currentVersion,
-              decoded.sampleCount >= 1,
-              decoded.heldSeconds.isFinite, decoded.heldSeconds >= 0,
-              decoded.updatedAt.timeIntervalSince1970.isFinite,
-              let unit = PeopleMatcher.normalized(decoded.embedding) else {
-            return .invalid
-        }
-        let migratedVoice = UserVoice(
-            embedding: unit,
-            sampleCount: decoded.sampleCount,
-            heldSeconds: decoded.heldSeconds,
-            updatedAt: decoded.updatedAt
-        )
-        try db.locked {
-            try db.transaction {
-                if try loadLocked() == nil {
-                    try saveLocked(migratedVoice)
-                }
-            }
-            guard try loadLocked() != nil else {
-                throw StoreError.database("Could not verify migrated user voice row.")
-            }
-        }
-        try FileManager.default.removeItem(at: url)
-        return .migrated
     }
 
     private func loadLocked() throws -> UserVoice? {

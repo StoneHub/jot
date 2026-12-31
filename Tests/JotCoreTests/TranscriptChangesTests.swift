@@ -141,31 +141,6 @@ final class TranscriptChangesTests: XCTestCase {
         XCTAssertEqual(try count("SELECT COUNT(*) FROM transcript_changes"), 2, "A deleted row keeps no entry")
     }
 
-    func testRowsSavedBeforeTheFeedJoinItInSpokenOrderOnce() throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var db: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_scratch(directory.appendingPathComponent("transcripts.sqlite3").path, &db), SQLITE_OK)
-        XCTAssertEqual(sqlite3_exec(db, """
-            CREATE TABLE transcripts (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, started_at REAL NOT NULL, start_seconds REAL NOT NULL, end_seconds REAL NOT NULL, text TEXT NOT NULL, speaker_id TEXT, mode TEXT NOT NULL CHECK(mode IN ('ambient','dictation')));
-            CREATE TABLE transcript_readable (transcript_id TEXT PRIMARY KEY REFERENCES transcripts(id) ON DELETE CASCADE, text TEXT NOT NULL);
-            INSERT INTO transcripts VALUES('later','s',100,5,6,'second','speaker-1','ambient');
-            INSERT INTO transcripts VALUES('earlier','s',100,1,2,'first','speaker-1','ambient');
-            INSERT INTO transcript_readable VALUES('earlier','First.');
-            PRAGMA user_version=7;
-            """, nil, nil, nil), SQLITE_OK)
-        sqlite3_close(db)
-        do {
-            let store = try TranscriptStore(directory: directory, key: .scratch)
-            let page = try store.changes(since: 0)
-            XCTAssertEqual(page.rows.map(\.transcript.id), ["earlier", "later"])
-            XCTAssertEqual(page.rows.map(\.transcript.text), ["First.", "second"])
-            XCTAssertEqual(page.cursor, 2)
-        }
-        XCTAssertEqual(try count("PRAGMA user_version"), Int(TranscriptStore.format))
-        let reopened = try TranscriptStore(directory: directory, key: .scratch)
-        XCTAssertEqual(try reopened.changes(since: 0).rows.map(\.sequence), [1, 2], "Reopening does not enqueue rows again")
-    }
-
     func testChangeEncodesFlatWithTheTranscriptKeys() throws {
         let change = TranscriptChange(row("a1", session: "A", seconds: 0), sequence: 7)
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601

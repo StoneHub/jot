@@ -127,7 +127,7 @@ targets:
         CFBundleShortVersionString: '0.3.10'
         CFBundleVersion: '31'
         LSUIElement: true
-        NSMicrophoneUsageDescription: Jot transcribes your microphone locally for dictation and ambient transcripts. Session audio is deleted after the speaker pass, unless you turn on keeping it for tuning, which keeps it on this Mac for up to 30 days.
+        NSMicrophoneUsageDescription: Jot transcribes your microphone locally for dictation and ambient transcripts. Session audio is deleted after the speaker pass.
         NSHighResolutionCapable: true
     settings:
       base:

@@ -14,7 +14,7 @@ Open **General → Speakers & paragraphs** in the native app. Each setting's (i)
 | Paragraph pause | Groups nearby words and same-speaker rows | Longer values create fewer, longer rows; live recognition still submits short chunks |
 | Hide filler-only rows | Hides isolated um/uh/hmm rows in Dictations | Original text remains in SQLite and CLI/MCP; fillers within sentences remain visible |
 
-Speaker settings apply to new audio and to any session you regroup. Dictations presentation changes immediately for paragraph grouping and filler visibility. This does not rerun old audio: recordings are not retained unless you [keep them for tuning](#keep-session-audio-for-tuning). Source words are not rewritten or deleted. Settings persist and are reported by `jot status` / MCP status.
+Speaker settings apply to new audio and to any session you regroup. Dictations presentation changes immediately for paragraph grouping and filler visibility. This does not rerun old audio: recordings are deleted once the speaker pass finishes. Source words are not rewritten or deleted. Settings persist and are reported by `jot status` / MCP status.
 
 ## Regroup a saved session
 
@@ -68,7 +68,7 @@ Apply the variant you choose with `jot settings import variants.json "steadier s
 ]}
 ```
 
-The folder stays outside any git checkout: real recordings are private, and even the synthetic set is regenerated rather than committed. `scripts/make-lab-set.py <folder>` makes the synthetic set with macOS `say` (nothing plays aloud): the #215 script in four conditions (clean, −21 dB, with reverb, and in a room with a hum and pink noise) and a seeded four-voice conversation with WebVTT voice tags, ten minutes by default (`--minutes 30` for the #218 length). The same seed on the same Mac gives the same files. Add your own kept sessions ([below](#keep-session-audio-for-tuning)) with hand-made captions as further items.
+The folder stays outside any git checkout: real recordings are private, and even the synthetic set is regenerated rather than committed. `scripts/make-lab-set.py <folder>` makes the synthetic set with macOS `say` (nothing plays aloud): the #215 script in four conditions (clean, −21 dB, with reverb, and in a room with a hum and pink noise) and a seeded four-voice conversation with WebVTT voice tags, ten minutes by default (`--minutes 30` for the #218 length). The same seed on the same Mac gives the same files. Add your own WAV/M4A recordings with hand-made captions as further items.
 
 ```
 python3 scripts/make-lab-set.py ~/Documents/jot-lab/sets/synthetic
@@ -100,10 +100,6 @@ Expected checkpoint (times are on the session clock):
 The second decode re-hears `bravo` moved across the cursor and misses `charlie`, which only the first decode's pending tail heard. The test stops at the first wrong step and its `error:` line names it: an extra `bravo` in step 2 means the seam dedupe failed, and a missing `charlie` means the held tail was not recovered.
 
 A passing trace proves only the window's arithmetic on the timings it is given. Whether Parakeet returns timings like these, whether capture hands the window contiguous offsets (a gap or session change resets it), and what cleanup and insertion do afterwards still need the real recognizer: a `jot lab --set` comparison on the synthetic set ([above](#score-a-fixed-set)), or a live check with the microphone.
-
-## Keep session audio for tuning
-
-Jot deletes a session's audio once the speaker pass has read it. To keep real sessions for `jot lab`, run `jot settings set keepTuningAudio true`. Each session whose audio reaches the speaker pass then leaves an encrypted 16 kHz mono 16-bit recording, about 115 MB an hour, at `~/Library/Application Support/Jot/tuning-audio/<session-id>.jotaudio`, encrypted with a key derived from your keychain History key. While Jot.app is running, `jot lab <session-id>.jotaudio …` decrypts it automatically into a temporary folder that is wiped on exit or signal, and `jot tuning export <session-id|file.jotaudio> <out.wav>` writes a `0600` WAV outside any git repository without overwriting existing files. Existing unencrypted `.wav` copies from earlier versions are encrypted in place on first launch. A session ended with the Pause button, or recorded with **Keep audio for speaker pass** off, keeps nothing. At launch and whenever a new file is added, kept files more than 30 days old are deleted, and then the oldest go while the rest total more than 10 GB, about 87 hours of audio. Deleting a session deletes its kept file too. `jot settings reset keepTuningAudio` stops keeping new files and deletes nothing, so the kept ones age out. `jot status` reports the count, total bytes, oldest date and both limits under `tuningAudio`. This is private audio of everything Jot heard, kept only on this Mac and never uploaded. It is off by default, and an update never turns it on.
 
 ## A short comparison
 

@@ -30,8 +30,7 @@ extension SpeechService {
 
     func status() async throws -> [String: Any] {
         let pendingAudioSeconds = transcriber.queuedAudioSeconds
-        let audioRetention = StatusReport.audioRetention(keepForSpeakerPass: keepAudioForSpeakerPass,
-                                                         keepTuningCopy: settings.bool(JotSettings.keepTuningAudio))
+        let audioRetention = StatusReport.audioRetention(keepForSpeakerPass: keepAudioForSpeakerPass)
         var result: [String: Any] = ["mode": mode, "models": modelState.rawValue, "microphoneRunning": capture.running,
             "microphonePermission": AVCaptureDevice.authorizationStatus(for: .audio).rawValue,
             "suggestions": suggestions.diagnostics, "typoFix": typoFixStatus,
@@ -54,8 +53,6 @@ extension SpeechService {
         if let lastAudioAt { result["lastAudioAt"] = ISO8601DateFormatter().string(from: lastAudioAt) }
         if let lastTranscriptAt = transcriber.lastTranscriptAt { result["lastTranscriptAt"] = ISO8601DateFormatter().string(from: lastTranscriptAt) }
         if let store = library.store { result["storage"] = try await readOffMain { try store.metrics() } }
-        let tuningAudio = speakers.tuningAudioDirectory
-        result["tuningAudio"] = try await readOffMain { TuningAudio.summary(in: tuningAudio) }
         result["storageWorkPending"] = storeExecutor.pendingCount
         result["speakerPassPending"] = speakers.hasPendingPasses
         result["usageReport"] = try usageReportStatus()
@@ -158,7 +155,7 @@ extension SpeechService {
             }
             result = ["sessionID": id, "title": session.title ?? "", "notes": notes.text, "parts": notes.parts,
                       "onDevice": model.isOnDevice, "model": model.displayName]
-        case .settingsGet: result = ["settings": settings.report(), "revision": JotSettings.revision]
+        case .settingsGet: result = ["settings": settings.report()]
         case .settingsSet:
             guard let key = params["key"] as? String, let value = params["value"] else { throw JotError.message("key and value are required") }
             try settings.set(key, raw: value); settingChanged(key)
@@ -315,38 +312,6 @@ extension SpeechService {
             defer { library.reloadLive() }
             try await speakers.labelSpeaker(session: session, speaker: speaker, name: name, voice: await speakers.passEmbedding(session: session, speaker: speaker))
             result = ["updated": true]
-        case .tuningExport:
-            guard let tuningKey = library.store?.tuningAudioKey else { throw JotError.message("Saved history is unavailable") }
-            guard let rawPath = params["path"] as? String, !rawPath.isEmpty else { throw JotError.message("path is required") }
-            let destination = URL(fileURLWithPath: (rawPath as NSString).expandingTildeInPath).standardizedFileURL
-            guard destination.path.hasPrefix("/") else { throw JotError.message("path must be absolute") }
-            let sourceParam = params["source"] as? String
-            let sessionID = params["sessionID"] as? String
-            let sourceURL: URL
-            switch (sourceParam, sessionID) {
-            case (.some(let path), nil) where !path.isEmpty:
-                let expanded = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
-                guard expanded.pathExtension.lowercased() == EncryptedAudio.fileExtension else {
-                    throw JotError.message("Source file must have the .\(EncryptedAudio.fileExtension) extension")
-                }
-                sourceURL = expanded
-            case (nil, .some(let id)) where !id.isEmpty:
-                guard !id.contains("/"), !id.contains(".."), !id.contains("\0") else {
-                    throw JotError.message("Invalid sessionID")
-                }
-                let directory = speakers.tuningAudioDirectory.standardizedFileURL
-                let candidate = TuningAudio.url(sessionID: id, in: directory).standardizedFileURL
-                guard candidate.deletingLastPathComponent() == directory else {
-                    throw JotError.message("Invalid sessionID")
-                }
-                sourceURL = candidate
-            default:
-                throw JotError.message("Provide either sessionID or source")
-            }
-            let exported = try await Task.detached(priority: .userInitiated) {
-                try TuningAudio.exportWAV(from: sourceURL, key: tuningKey, to: destination)
-            }.value
-            result = ["path": exported.path, "bytes": exported.bytes, "durationSeconds": exported.durationSeconds]
         }
         return result
     }

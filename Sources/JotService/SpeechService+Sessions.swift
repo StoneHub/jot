@@ -11,7 +11,6 @@ extension SpeechService {
     public func deleteSession(_ id: String) async throws {
         guard canDeleteSession(id) else { throw JotError.message("Stop recording this session before deleting it.") }
         try await library.deleteSession(id)
-        await speakers.deleteTuningAudio(session: id)
     }
 
     public func regroupSession(_ id: String) async throws {

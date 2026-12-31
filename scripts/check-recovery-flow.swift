@@ -230,7 +230,6 @@ struct RecoveryFlowChecks {
         try await checkRelabelsTakeTurns(directory: directory)
         try await checkControlsRedrawWhenWorkEnds(directory: directory)
         try await checkSpeakerPassKeepsMainFree(directory: directory)
-        try await checkTuningAudio(directory: directory)
         try await checkLibraryReadsStayResponsive(directory: directory)
         try await checkDeletionFailurePreservesLateRecognition(directory: directory)
         try await checkDictationPersistenceCoalescingAndCancellation(directory: directory)
