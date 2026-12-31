@@ -130,6 +130,7 @@ public final class Transcriber {
                 speechProbability = output.speechProbability.map(Double.init)
                 // A lone "Mm-hmm" or "Yeah" in a quiet room is usually a throat clear or a chair; it goes no further than recognition. A leading "Okay," of continuing speech is kept.
                 // A held dictation keeps its fillers only when the voice detector clearly heard them: a hold with nothing said decodes the cold microphone's first moments as "Yeah".
+                // Post-onset live-tap slices skip VAD (speechProbability is nil) and pass through as already speech-gated.
                 let unclear = job.keepsFillers ? (output.speechProbability ?? 1) < NoiseFillers.dictatedConfidence : wholeUtterance
                 let fillerOnly = unclear && settings.bool(JotSettings.dropFillerOnlyBlocks) && NoiseFillers.isFillerOnly(output.text)
                 outcome = fillerOnly ? .fillerOnly : output.text.isEmpty ? .noSpeech : .completed
@@ -156,7 +157,7 @@ public final class Transcriber {
                                 try store.append(transcript)
                                 saved.append(transcript)
                             }
-                            try store.appendWords(words)
+                            if !words.isEmpty { try store.appendWords(words) }
                             return TranscriberSavedBlock(rows: saved, failure: nil)
                         } catch {
                             return TranscriberSavedBlock(rows: saved, failure: error.localizedDescription)
@@ -176,7 +177,9 @@ public final class Transcriber {
                     }
                 }
                 if !(await library.waitForDeletion(job.sessionID)) {
-                    cleanup.scheduleCleanup(sources: sources, final: job.isFinal)
+                    if !job.isLiveDictation {
+                        cleanup.scheduleCleanup(sources: sources, final: job.isFinal)
+                    }
                     recognitionCompleted(job)
                 }
             } catch {

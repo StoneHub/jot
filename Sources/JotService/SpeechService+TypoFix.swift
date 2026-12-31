@@ -38,7 +38,9 @@ extension SpeechService {
             suggestions.request()
             return
         }
-        typoFix.check { [weak self] in self?.suggestions.request() }
+        typoFix.check { [weak self] wakeAttempted in
+            self?.suggestions.request(allowOnDemandWake: !wakeAttempted)
+        }
     }
 
     /// Fix typos would take the field's text off this Mac while suggestions keep it here, so a double-tap does not

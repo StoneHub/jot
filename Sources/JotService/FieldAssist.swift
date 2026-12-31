@@ -63,6 +63,7 @@ final class FieldAssist {
         var setTypoFixNeedsTypingEvents: @MainActor (Bool) -> Void
         var dictationOwnsTarget: @MainActor () -> Bool
         var captureTarget: @MainActor () throws -> Void
+        var captureTargetOnDemand: (@MainActor () async throws -> Void)? = nil
         var clearTarget: @MainActor () -> Void
         var targetIdentity: @MainActor () -> TargetIdentity?
         var targetFrame: @MainActor (Float) -> CGRect?
@@ -92,6 +93,7 @@ final class FieldAssist {
                 setTypoFixNeedsTypingEvents: { input.typoFixNeedsTypingEvents = $0 },
                 dictationOwnsTarget: { input.dictationOwnsTarget },
                 captureTarget: { try input.captureTarget() },
+                captureTargetOnDemand: { try await input.captureTargetOnDemand() },
                 clearTarget: { input.clearTarget() },
                 targetIdentity: {
                     guard let target = input.target else { return nil }
@@ -169,6 +171,18 @@ final class FieldAssist {
     func captureTarget() throws {
         try driver.captureTarget()
         ownsTarget = true
+    }
+
+    func captureTargetOnDemand(token: Int) async throws -> Bool {
+        guard isCurrent(token) else { return false }
+        if let asyncCapture = driver.captureTargetOnDemand {
+            try await asyncCapture()
+        } else {
+            try driver.captureTarget()
+        }
+        guard isCurrent(token) else { return false }
+        ownsTarget = true
+        return true
     }
 
     func releaseTarget() {
