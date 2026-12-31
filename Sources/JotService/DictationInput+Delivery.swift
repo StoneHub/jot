@@ -44,17 +44,29 @@ extension DictationInput {
                 let result = AXUIElementSetAttributeValue(target.field, selectionAttribute, text as CFString)
                 accessibilityResult = result
                 dispatchedWrite = result == .success
-                // Electron may report AX success while ignoring the setter. Give its
-                // accessibility tree a turn, then inspect what actually changed.
-                try await Task.sleep(nanoseconds: 70_000_000)
+                // Native AppKit/Cocoa fields apply AXSelectedText synchronously; check right away
+                // before paying the async settle delay needed by Electron/web trees.
                 try await validateTransaction(target, generation: generation)
-                let after = await snapshot(target, forSuggestion: expected != nil)
+                let immediateAfter = await snapshot(target, forSuggestion: expected != nil)
                 try await validateTransaction(target, generation: generation)
-                let readback = await compare(before, after, inserted: text, requireValue: expected != nil)
+                let immediateReadback = await compare(before, immediateAfter, inserted: text, requireValue: expected != nil)
                 try await validateTransaction(target, generation: generation)
-                if readback == .verified { return delivery(target, path: path, outcome: "verified", verified: true) }
-                if !readback.allowsAccessibilityRetry(after: result) {
-                    return delivery(target, path: path, outcome: "ambiguous_ax_write_no_retry", verified: false)
+                if immediateReadback == .verified {
+                    return delivery(target, path: path, outcome: "verified", verified: true)
+                }
+                if result == .success || !immediateReadback.allowsAccessibilityRetry(after: result) {
+                    // Electron may report AX success while updating asynchronously or ignoring the setter.
+                    // Give its accessibility tree a turn, then inspect what actually changed.
+                    try await Task.sleep(for: Self.accessibilitySettleDelay)
+                    try await validateTransaction(target, generation: generation)
+                    let after = await snapshot(target, forSuggestion: expected != nil)
+                    try await validateTransaction(target, generation: generation)
+                    let readback = await compare(before, after, inserted: text, requireValue: expected != nil)
+                    try await validateTransaction(target, generation: generation)
+                    if readback == .verified { return delivery(target, path: path, outcome: "verified", verified: true) }
+                    if !readback.allowsAccessibilityRetry(after: result) {
+                        return delivery(target, path: path, outcome: "ambiguous_ax_write_no_retry", verified: false)
+                    }
                 }
                 dispatchedWrite = false
             }
@@ -89,8 +101,8 @@ extension DictationInput {
                 let result = await compare(pasteBefore, after, inserted: text, requireValue: expected != nil, vsCodeTyping: vsCodeTyping)
                 if result == .verified { return delivery(target, path: path, outcome: "verified", verified: true) }
                 if result != .unknown { readback = result }
-                // From the third read (about 450 ms) on, so a briefly stalled editor still gets its later reads.
-                if result == .changed, index >= 2, let previous, previous.value == after.value,
+                // From the fourth read (450 ms elapsed) on, so a briefly stalled editor still gets its later reads.
+                if result == .changed, index >= Self.readbackStabilityIndex, let previous, previous.value == after.value,
                    previous.selection == after.selection { break }
                 previous = after
             }
@@ -155,8 +167,17 @@ extension DictationInput {
     /// Timeout for each read-back on its worker, in seconds.
     nonisolated static let snapshotReadTimeout: Float = 0.1
 
-    /// Waits after typed text before each read-back, 750 ms in all.
-    static let readbackDelays: [Duration] = [.milliseconds(70), .milliseconds(130), .milliseconds(250), .milliseconds(300)]
+    /// Settle wait when an accessibility write did not verify synchronously (e.g. Electron/web editors).
+    static let accessibilitySettleDelay: Duration = .milliseconds(70)
+
+    /// Waits after typed text before each read-back, 750 ms in all. Starts with a quick 20 ms check so
+    /// fast native/terminal fields verify promptly while slow Electron editors keep the full 750 ms window.
+    static let readbackDelays: [Duration] = [
+        .milliseconds(20), .milliseconds(50), .milliseconds(130), .milliseconds(250), .milliseconds(300)
+    ]
+
+    /// Index in `readbackDelays` corresponding to 450 ms elapsed, after which two agreeing `.changed` reads stop early.
+    static let readbackStabilityIndex = 3
 
     /// Before and after every step of a delivery: still this press's field, still focused. A busy app gets a moment to
     /// answer the focus read (`confirmCurrent`), and the field is checked again for a release that came in meanwhile.

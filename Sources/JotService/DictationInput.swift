@@ -227,10 +227,6 @@ public final class DictationInput {
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                if let front = NSWorkspace.shared.frontmostApplication {
-                    let pid = front.processIdentifier
-                    Task.detached { Self.wakeAccessibility(pid) }
-                }
                 self?.focusChanged()
                 self?.onFieldActivity?()
             }
@@ -241,10 +237,6 @@ public final class DictationInput {
         }
         mouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleGlobalMouseDown() }
-        }
-        if let front = NSWorkspace.shared.frontmostApplication {
-            let pid = front.processIdentifier
-            Task.detached { Self.wakeAccessibility(pid) }
         }
         isEnabled = true
         return true
@@ -300,6 +292,56 @@ public final class DictationInput {
         target = Target(pid: app.processIdentifier, field: field)
         lastTargetLoss = nil
         observeFocus(application, pid: app.processIdentifier)
+    }
+
+    /// Captures the focused editable field synchronously when already exposed, or wakes
+    /// Electron/Chromium accessibility on demand and polls progressively before failing (#358).
+    func captureTargetOnDemand() async throws {
+        do {
+            try captureTarget()
+            return
+        } catch InputError.noTextField {
+            // Fall through to on-demand wake + progressive poll off the main actor.
+        }
+        clearTarget()
+        guard Self.accessibilityGranted else { throw InputError.accessibilityRequired }
+        let generation = targetGeneration
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let frontmostPID: pid_t? = frontmost.flatMap { $0.processIdentifier == ownPID ? nil : $0.processIdentifier }
+        let frontmostName = frontmost.flatMap { $0.processIdentifier == ownPID ? nil : ($0.bundleIdentifier ?? $0.localizedName ?? "unknown app") }
+            ?? "no other app in front"
+        let ticket = ShortcutTargetTicket(generation: generation, pid: frontmost?.processIdentifier)
+        let acquisition = ShortcutTargetAcquisition(frontmostPID: frontmostPID, frontmostAppName: frontmostName, ownPID: ownPID)
+        let acquired = try await Task.detached(priority: .userInitiated) {
+            try await acquisition.acquire()
+        }.value
+        try Task.checkCancellation()
+        guard ticket.accepts(generation: targetGeneration,
+                             frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                             targetPID: acquired.pid,
+                             isNonActivating: acquired.isNonActivating) else {
+            throw InputError.targetChanged
+        }
+        let candidate = Target(pid: acquired.pid, field: acquired.field.value, isNonActivating: acquired.isNonActivating)
+        let application = AXUIElementCreateApplication(acquired.pid)
+        AXUIElementSetMessagingTimeout(application, 0.005)
+        observeFocus(application, pid: acquired.pid)
+        do {
+            try await confirmCurrent(candidate, generation: generation)
+        } catch {
+            if targetGeneration == generation { removeFocusObserver() }
+            throw error
+        }
+        guard ticket.accepts(generation: targetGeneration,
+                             frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                             targetPID: acquired.pid,
+                             isNonActivating: acquired.isNonActivating) else {
+            if targetGeneration == generation { removeFocusObserver() }
+            throw InputError.targetChanged
+        }
+        target = candidate
+        lastTargetLoss = nil
     }
 
     /// Electron and Chromium apps keep their accessibility tree off until asked. The first failed look wakes it and looks once more.

@@ -58,7 +58,9 @@ private final class SyntheticFieldDriver {
     var typoFixNeedsTypingEvents = false
     var dictationOwnsTarget = false
     var captureError: Error?
+    var onDemandCaptureError: Error?
     var captureCount = 0
+    var onDemandCaptureCount = 0
     var clearCount = 0
     var targetIdentity: FieldAssist.TargetIdentity? = .synthetic(pid: 42, id: "field-1")
     var frame: CGRect? = CGRect(x: 100, y: 200, width: 300, height: 80)
@@ -82,6 +84,11 @@ private final class SyntheticFieldDriver {
                 guard let self else { return }
                 self.captureCount += 1
                 if let error = self.captureError { throw error }
+            },
+            captureTargetOnDemand: { [weak self] in
+                guard let self else { return }
+                self.onDemandCaptureCount += 1
+                if let error = self.onDemandCaptureError { throw error }
             },
             clearTarget: { [weak self] in self?.clearCount += 1 },
             targetIdentity: { [weak self] in self?.targetIdentity },
@@ -385,7 +392,73 @@ extension RecoveryFlowChecks {
                      "Second double-Fn on fixed field did not hand off directly to suggestions")
         typoFlow.endSequence()
 
-        // 5. Unverified suggestion Tab acceptance does not retry, and dismissed suggestion writes nothing.
+        // 5. On-demand wake retry for SuggestionCoordinator and TypoFixCoordinator (#358),
+        // progressive wake polling schedule, and delivery readback schedule bounds.
+        var wakeDelaysSlept: [Duration] = []
+        var wakeProbes = 0
+        let wokenValue: String = try await ShortcutTargetAcquisition.pollAfterWake(
+            sleep: { wakeDelaysSlept.append($0) },
+            probe: {
+                wakeProbes += 1
+                if wakeProbes < 2 { throw DictationInput.InputError.noTextField(app: "com.example.electron", role: "AXGroup") }
+                return "AXTextArea"
+            }
+        )
+        precondition(wokenValue == "AXTextArea" && wakeProbes == 2 && wakeDelaysSlept == [.milliseconds(20), .milliseconds(30)],
+                     "Progressive wake poll did not return early once editable field appeared: \(wakeDelaysSlept)")
+
+        var securePolls = 0
+        do {
+            let _: String = try await ShortcutTargetAcquisition.pollAfterWake(
+                sleep: { _ in },
+                probe: {
+                    securePolls += 1
+                    throw DictationInput.InputError.secureField
+                }
+            )
+            preconditionFailure("Secure field must abort wake polling immediately")
+        } catch DictationInput.InputError.secureField {
+            precondition(securePolls == 1, "Secure field did not abort on first poll")
+        }
+
+        let totalReadback = DictationInput.readbackDelays.reduce(Duration.zero, +)
+        precondition(totalReadback == .milliseconds(750), "unicode_hid readback budget drifted from 750 ms: \(totalReadback)")
+        let stabilityElapsed = DictationInput.readbackDelays.prefix(DictationInput.readbackStabilityIndex + 1).reduce(Duration.zero, +)
+        precondition(stabilityElapsed == .milliseconds(450), "unicode_hid stability threshold drifted from 450 ms: \(stabilityElapsed)")
+
+        // SuggestionCoordinator recovers via captureTargetOnDemand when initial sync capture sees .noTextField.
+        let wakeSugEnv = SyntheticFieldDriver()
+        wakeSugEnv.captureError = DictationInput.InputError.noTextField(app: "com.example.electron", role: "AXGroup")
+        wakeSugEnv.field = SyntheticFieldDriver.makeField(value: "draft reply", location: 0, length: 11)
+        let wakeSuggestions = SuggestionCoordinator(
+            assist: FieldAssist(driver: wakeSugEnv.makeDriver(), gateDeadline: .seconds(3)),
+            store: { nil }, allowed: { true }, readsScreen: { false }, matchesHeardSpeech: { false },
+            model: suggestionModel, keyboardEligible: true, observeKeyboardSource: false,
+            notice: { recorder.notices.append($0) }
+        )
+        wakeSuggestions.request()
+        try await waitUntil { wakeSuggestions.diagnostics["outcome"] as? String == "ready" }
+        precondition(wakeSugEnv.captureCount == 1 && wakeSugEnv.onDemandCaptureCount == 1 && wakeSugEnv.ownsTarget,
+                     "SuggestionCoordinator did not recover via on-demand AX wake")
+        wakeSuggestions.dismiss(action: .serviceStopped)
+
+        // TypoFixCoordinator recovers via captureTargetOnDemand when initial sync capture sees .noTextField.
+        let wakeTypoEnv = SyntheticFieldDriver()
+        wakeTypoEnv.captureError = DictationInput.InputError.noTextField(app: "com.example.electron", role: "AXGroup")
+        wakeTypoEnv.field = SyntheticFieldDriver.makeField(value: "i thnik teh meeting")
+        let wakeTypo = TypoFixCoordinator(
+            assist: FieldAssist(driver: wakeTypoEnv.makeDriver(), gateDeadline: .seconds(10)),
+            model: typoModel, countUsage: { _ in },
+            shortcutName: { "⌃⌥Space" }, suggestionGesture: { "double-tap Fn" },
+            notice: { recorder.notices.append($0) }
+        )
+        wakeTypo.check { recorder.suggestionHandoffs += 1 }
+        try await waitUntil { wakeTypo.showsPreview }
+        precondition(wakeTypoEnv.captureCount == 1 && wakeTypoEnv.onDemandCaptureCount == 1 && wakeTypoEnv.ownsTarget,
+                     "TypoFixCoordinator did not recover via on-demand AX wake")
+        wakeTypo.stop()
+
+        // 6. Unverified suggestion Tab acceptance does not retry, and dismissed suggestion writes nothing.
         let sugEnv = SyntheticFieldDriver()
         let selectedText = "meet tmrw morning"
         sugEnv.field = SyntheticFieldDriver.makeField(value: selectedText, location: 0, length: (selectedText as NSString).length)

@@ -127,13 +127,27 @@ final class TypoFixCoordinator {
             finish(.blocked, blocker)
             return
         }
-        do { try assist.captureTarget() } catch {
+        do {
+            try assist.captureTarget()
+            _ = assist.refreshFrame()
+            assist.startRequest { [weak self] token in
+                await self?.run(token: token)
+            }
+        } catch DictationInput.InputError.noTextField {
+            assist.startRequest { [weak self] token in
+                guard let self, self.assist.isCurrent(token) else { return }
+                do {
+                    guard try await self.assist.captureTargetOnDemand(token: token), self.assist.isCurrent(token) else { return }
+                    _ = self.assist.refreshFrame()
+                    await self.run(token: token)
+                } catch {
+                    guard self.assist.isCurrent(token) else { return }
+                    self.finish(.unreadableField, "Fix typos: click into a text field first.")
+                }
+            }
+        } catch {
             finish(.unreadableField, "Fix typos: click into a text field first.")
             return
-        }
-        _ = assist.refreshFrame()
-        assist.startRequest { [weak self] token in
-            await self?.run(token: token)
         }
     }
 
@@ -347,12 +361,30 @@ final class TypoFixCoordinator {
         if phase != nil { endPreview(); suggest(); return }
         // A shortcut press still running gives way, counted as cancelled, as it does for a suggestion.
         stop()
-        do { try assist.captureTarget() } catch { suggest(); return }
-        guard assist.refreshFrame() != nil else { reset(); suggest(); return }
-        phase = .checking
-        self.suggest = suggest
-        assist.startRequest { [weak self] token in
-            await self?.runCheck(token: token)
+        do {
+            try assist.captureTarget()
+            guard assist.refreshFrame() != nil else { reset(); suggest(); return }
+            phase = .checking
+            self.suggest = suggest
+            assist.startRequest { [weak self] token in
+                await self?.runCheck(token: token)
+            }
+        } catch DictationInput.InputError.noTextField {
+            phase = .checking
+            self.suggest = suggest
+            assist.startRequest { [weak self] token in
+                guard let self, self.assist.isCurrent(token) else { return }
+                do {
+                    guard try await self.assist.captureTargetOnDemand(token: token), self.assist.isCurrent(token) else { return }
+                    guard self.assist.refreshFrame() != nil else { self.handOff(); return }
+                    await self.runCheck(token: token)
+                } catch {
+                    guard self.assist.isCurrent(token) else { return }
+                    self.handOff()
+                }
+            }
+        } catch {
+            suggest(); return
         }
     }
 

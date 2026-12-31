@@ -157,16 +157,31 @@ final class SuggestionCoordinator {
         }
         requests += 1; outcome = "loading"; reason = "none"; lastMode = "none"; usedScreen = false; usedSpeech = false; usedAgent = false; usedHeard = false
         updateReceipt { $0.outcome = .loading }
-        do { try assist.captureTarget() }
-        catch {
+        do {
+            try assist.captureTarget()
+            assist.startRequest { [weak self] token in
+                guard let self, self.stillWanted(token) else { return }
+                await self.prepareRequest(token: token)
+            }
+        } catch DictationInput.InputError.noTextField {
+            assist.startRequest { [weak self] token in
+                guard let self, self.stillWanted(token) else { return }
+                do {
+                    guard try await self.assist.captureTargetOnDemand(token: token), self.stillWanted(token) else { return }
+                    await self.prepareRequest(token: token)
+                } catch {
+                    guard self.stillWanted(token) else { return }
+                    self.outcome = "unsupported-field"; self.reason = "unsupported-field"
+                    self.updateReceipt { $0.outcome = .noSuggestion; $0.reason = .unsupportedField }
+                    self.dismiss(action: .focusChanged)
+                    self.notice("No suggestion: focus an ordinary editable text field.")
+                }
+            }
+        } catch {
             outcome = "unsupported-field"; reason = "unsupported-field"
             updateReceipt { $0.outcome = .noSuggestion; $0.reason = .unsupportedField }
             dismiss(action: .focusChanged)
             notice("No suggestion: focus an ordinary editable text field."); return
-        }
-        assist.startRequest { [weak self] token in
-            guard let self, self.stillWanted(token) else { return }
-            await self.prepareRequest(token: token)
         }
     }
 
