@@ -338,7 +338,7 @@ struct MenuControls: View {
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     if let start = activeMeetingStart, isListening, !meetingWorking {
-                        MenuElapsedLabel(startedAt: start, ticking: effectiveVisible)
+                        MenuElapsedLabel(startedAt: start, ticking: isVisible)
                             .font(.caption.monospacedDigit())
                     }
                 }

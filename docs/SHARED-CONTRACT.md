@@ -1,6 +1,6 @@
 # Shared contract: Jot for Mac and Jot for Android
 
-Jot for Mac (this repository) and Jot for Android ([StoneHub/jot-android](https://github.com/StoneHub/jot-android)) share no code. They share the files and rules below, so a person can move their own data between the two and both apps behave the same way on it. This document is the spec; when an app and this document disagree, fix one of them in the same change.
+Jot for Mac (this repository) and Jot for Android ([StoneHub/jot-android](https://github.com/StoneHub/jot-android)) share no code. This document specifies Jot's versioned local file formats (`jot.vocabulary`, `jot.session`) and the shared cleanup-validation rules (`jot.cleanup-checks`) that both apps enforce. When an app and this document disagree, fix one of them in the same change.
 
 ## Principles
 
@@ -39,7 +39,7 @@ Writers emit every field. The Mac writes UTF-8 JSON with sorted keys, two-space 
 
 ### Entry rules
 
-Both apps enforce these when saving an entry, whether typed or imported:
+Jot enforces these when saving an entry, whether typed or imported:
 
 - `preferred` and `heard` are trimmed of leading and trailing whitespace. `preferred` must then be non-empty.
 - Each field is at most 200 characters and contains no line break.

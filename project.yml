@@ -136,6 +136,7 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Resources/Jot.entitlements
     dependencies:
       - target: JotCore
+      # Embedded for JotService, even though Sources/Jot does not import JotEngine directly.
       - target: JotEngine
       - target: JotService
       - target: JotCLI

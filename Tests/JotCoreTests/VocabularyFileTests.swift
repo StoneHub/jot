@@ -2,7 +2,7 @@ import XCTest
 @testable import JotCore
 
 final class VocabularyFileTests: XCTestCase {
-    /// The sample docs/SHARED-CONTRACT.md points Jot for Android at; both apps read the same file.
+    /// The versioned vocabulary sample in docs/SHARED-CONTRACT.md.
     private let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("docs/contract/vocabulary-v1.json")
     private let sample = [VocabularyFile.Entry(preferred: "SwiftUI"), .init(preferred: "C++", heard: "see plus plus"),

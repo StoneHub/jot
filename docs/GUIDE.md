@@ -89,7 +89,7 @@ Jot converts explicit spoken symbol names such as `forward slash`, `at sign`, `u
 
 Personal vocabulary is then applied before Fn dictation is inserted into your target app, using the entries enabled when that dictation began. Personal entries stay in Jot's local preferences; this does not train or change the recognition model.
 
-To move your vocabulary to another Mac, run `jot vocabulary export > vocabulary.json` and, on the other Mac, `jot vocabulary import vocabulary.json`. Import adds entries and skips any phrase already in the list; nothing is changed or removed. The file stays wherever you put it. Its format is the one Jot for Android will read, described in [the shared contract](SHARED-CONTRACT.md).
+To move your vocabulary to another Mac, run `jot vocabulary export > vocabulary.json` and, on the other Mac, `jot vocabulary import vocabulary.json`. Import adds entries and skips any phrase already in the list; nothing is changed or removed. The file stays wherever you put it. Its format is described in [the shared contract](SHARED-CONTRACT.md).
 
 ## Tune it to the conversation
 

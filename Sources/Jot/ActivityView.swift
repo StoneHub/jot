@@ -14,16 +14,8 @@ final class ActivityInsightsLoader: ObservableObject {
     private var request = 0
     private var readSequence = 0
     private var inFlight: (id: Int, days: Int, store: TranscriptStore, operation: StoreOperation<ActivityReport>)?
-    private let fixture: Bool
-
-    init(report: ActivityReport? = nil, error: String? = nil) {
-        self.report = report
-        self.error = error
-        fixture = report != nil || error != nil
-    }
 
     func refresh(library: SessionLibrary, days: Int) async {
-        guard !fixture else { return }
         request &+= 1
         let identity = request
         if report?.days != days { report = nil }
@@ -65,19 +57,11 @@ struct ActivityView: View {
     @Environment(\.jotAccent) private var accent
     let service: SpeechService
     let library: SessionLibrary
-    @StateObject private var insights: ActivityInsightsLoader
+    @StateObject private var insights = ActivityInsightsLoader()
     @Environment(\.scenePhase) private var scenePhase
     @State private var days = 7
     @State private var selectedDate: Date?
     @State private var isVisible = false
-
-    /// Fixtures let the owned window checks render this screen without opening private history.
-    init(service: SpeechService, library: SessionLibrary, fixture: ActivityReport? = nil, fixtureError: String? = nil) {
-        self.service = service
-        self.library = library
-        _insights = StateObject(wrappedValue: ActivityInsightsLoader(report: fixture, error: fixtureError))
-        _days = State(initialValue: fixture?.days ?? 7)
-    }
 
     private struct RefreshIdentity: Equatable { let days: Int; let active: Bool }
 

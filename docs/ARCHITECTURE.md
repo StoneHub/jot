@@ -88,7 +88,7 @@ Debug and Release use the same product UI, with no DevFeedback picker, overlay, 
 
 ## Concurrency, delivery and evaluation
 
-Jot, its recovery/window checks, CLI and JotCore compile in Swift 6 mode with complete strict concurrency. Xcode treats warnings as errors. UI delegates and lifecycle cleanup are isolated to the main actor; store execution and shortcut classification remain on their existing workers. A prepared offline speaker manager is immutable after loading, and its retained owner keeps an in-flight pass valid when the service unloads its reference.
+Jot, its recovery checks, CLI and JotCore compile in Swift 6 mode with complete strict concurrency. Xcode treats warnings as errors. UI delegates and lifecycle cleanup are isolated to the main actor; store execution and shortcut classification remain on their existing workers. A prepared offline speaker manager is immutable after loading, and its retained owner keeps an in-flight pass valid when the service unloads its reference.
 
 Accessibility identities cross workers through `AccessibilityElement`. Workers use fresh references before setting timeouts. Captured field references keep a 5 ms timeout for focus checks and setters. Field-value/hint reads, full-field verification and Unicode event preparation run off the main actor; every await is followed by request/focus validation before a write or a result is accepted. Unicode dispatch yields between its 20-unit events. A timed-out or ambiguous AX write never triggers another insertion. `FieldInsertionReadback` decides verification and retry eligibility from transient snapshots without persisting text.
 

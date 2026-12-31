@@ -184,8 +184,6 @@ final class LiveRowTextView: NSTextView {
 final class LiveSelection: ObservableObject {
     /// True during a drag and while text is selected. Live holds the feed still meanwhile, so the offsets keep pointing at the same words.
     @Published private(set) var holdsFeed = false
-    /// Where Copy puts the words. The window checks give it a clipboard of their own.
-    var pasteboard = NSPasteboard.general
 
     private var rows: [Transcript] = []
     private var index: [String: Int] = [:]
@@ -229,8 +227,8 @@ final class LiveSelection: ObservableObject {
 
     func copy() {
         guard let text else { return }
-        pasteboard.clearContents()
-        pasteboard.setString(text, forType: .string)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     func selectAll() {

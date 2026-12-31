@@ -87,7 +87,7 @@ Head/base/worktree are freshly rechecked before publication and again after succ
 
 ## Stop environment loops early
 
-Give the preflight about five minutes and allow one evidence-backed fix for a missing declared dependency or a transient network failure. If the same class of failure recurs, report the blocker and the smallest required change.
+Give environment setup about five minutes and allow one evidence-backed fix for a missing declared dependency or a transient network failure. If the same class of failure recurs, report the blocker and the smallest required change.
 
 - Missing Apple SDK on Linux: take the source-only lane. Do not install Xcode, emulate macOS or rewrite the app for Linux.
 - Registry or network denial: record the exact host and failing command, and request that host in the environment configuration. Repeating the download or disabling TLS does not fix an allowlist.
