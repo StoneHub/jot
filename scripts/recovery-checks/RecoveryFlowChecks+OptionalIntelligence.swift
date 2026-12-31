@@ -59,6 +59,9 @@ extension RecoveryFlowChecks {
         defer { providerDefaults.removePersistentDomain(forName: suiteName) }
         let providerSettings = JotSettings(defaults: providerDefaults)
         let providerService = SpeechService(dependencies: .init(
+            infer: { _, _, _ in SpeechOutput(transcripts: [], text: "", processingSeconds: 0) },
+            deliver: { _, _ in throw DictationInput.InputError.targetChanged },
+            now: { Date() },
             hasProviderKey: { _ in false }, readProviderKey: { _ in nil },
             saveProviderKey: { _, _ in true }, removeProviderKey: { _ in true }
         ), settings: providerSettings)
