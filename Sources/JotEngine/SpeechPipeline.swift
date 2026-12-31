@@ -398,6 +398,7 @@ public actor SpeechPipeline {
         if let streaming = engine as? any StreamingRecognitionEngine {
             return try await inferStreaming(job, engine: streaming, tuning: tuning, begin: begin)
         }
+        if job.isLiveDictation { lastSpeaker = nil }
         let recognitionPlan = recognitionWindow.plan(sessionID: job.sessionID, offset: job.offset,
             newSamples: job.samples, isFinal: job.isFinal)
         let recognitionSamples = recognitionPlan.samples
@@ -490,11 +491,19 @@ public actor SpeechPipeline {
         var wordsByTranscript: [String: [AttributedWord]] = [:]
         if !words.isEmpty {
             if job.isLiveDictation {
-                let start = words.map { recognitionPlan.bufferOffset + $0.startTime }.min() ?? job.offset
-                let end = max(start, words.map { recognitionPlan.bufferOffset + $0.endTime }.max() ?? (job.offset + AudioClock.seconds(samples: job.samples.count)))
-                segments = [Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
-                    startSeconds: start, endSeconds: end,
-                    text: text, speakerID: nil, mode: "ambient")]
+                lastSpeaker = nil
+                let attributed = words.map { word -> AttributedWord in
+                    let start = recognitionPlan.bufferOffset + word.startTime - job.offset
+                    let end = recognitionPlan.bufferOffset + word.endTime - job.offset
+                    return AttributedWord(text: word.word, start: start, end: end, probabilities: [])
+                }
+                let start = attributed.map(\.start).min() ?? 0
+                let end = max(start, attributed.map(\.end).max() ?? AudioClock.seconds(samples: job.samples.count))
+                let segment = Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
+                    startSeconds: job.offset + start, endSeconds: job.offset + end,
+                    text: text, speakerID: nil, mode: "ambient")
+                segments = [segment]
+                wordsByTranscript = [segment.id: attributed]
             } else {
                 let attributed = words.map { word -> AttributedWord in
                     let start = recognitionPlan.bufferOffset + word.startTime - job.offset
@@ -528,6 +537,7 @@ public actor SpeechPipeline {
         begin: Date
     ) async throws -> SpeechOutput {
         let jobEnd = job.offset + AudioClock.seconds(samples: job.samples.count)
+        if job.isLiveDictation { lastSpeaker = nil }
         let hadActiveStream = await engine.hasActiveStream
         // Single-speaker live-tap dictation slices every 200 ms. Once speech has opened the
         // stream, `hadActiveStream` keeps it open until `job.isFinal`, so Silero VAD is only
@@ -656,11 +666,18 @@ public actor SpeechPipeline {
         var wordsByTranscript: [String: [AttributedWord]] = [:]
         if !words.isEmpty {
             if job.isLiveDictation {
-                let start = words.map(\.startTime).min() ?? job.offset
-                let end = max(start, words.map(\.endTime).max() ?? jobEnd)
-                segments = [Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
-                    startSeconds: start, endSeconds: end,
-                    text: text, speakerID: nil, mode: "ambient")]
+                let attributed = words.map { word -> AttributedWord in
+                    let start = word.startTime - job.offset
+                    let end = word.endTime - job.offset
+                    return AttributedWord(text: word.word, start: start, end: end, probabilities: [])
+                }
+                let start = attributed.map(\.start).min() ?? 0
+                let end = max(start, attributed.map(\.end).max() ?? AudioClock.seconds(samples: job.samples.count))
+                let segment = Transcript(sessionID: job.sessionID, startedAt: job.startedAt,
+                    startSeconds: job.offset + start, endSeconds: job.offset + end,
+                    text: text, speakerID: nil, mode: "ambient")
+                segments = [segment]
+                wordsByTranscript = [segment.id: attributed]
             } else {
                 let attributed = words.map { word -> AttributedWord in
                     let start = word.startTime - job.offset

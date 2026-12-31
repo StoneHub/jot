@@ -224,12 +224,11 @@ final class AppleSpeechEngineTests: XCTestCase {
     func testLiveDictationSkipsPostOnsetVADAndSortformerAndKeepsAmbientFramesAligned() async throws {
         actor LiveTrackingEngine: StreamingRecognitionEngine {
             private(set) var hasActiveStream = false
-            private var bufferedWords: [WordTiming] = []
 
             func load() async throws {}
             func unload() async { await resetStream() }
             func recognize(_ samples: [Float]) async throws -> [WordTiming] { [] }
-            func resetStream() async { hasActiveStream = false; bufferedWords.removeAll() }
+            func resetStream() async { hasActiveStream = false }
             func stream(samples: [Float], sessionOffset: Double, isFinal: Bool) async throws -> [WordTiming] { [] }
             func stream(samples: [Float], sessionOffset: Double, isFinal: Bool, volatile: Bool) async throws -> [WordTiming] {
                 if !hasActiveStream, !samples.isEmpty { hasActiveStream = true }
@@ -264,8 +263,16 @@ final class AppleSpeechEngineTests: XCTestCase {
             },
             diarize: { samples in
                 counter.incDiarize()
+                // After 6 s of held live-tap audio, SpeakerModelFeed skips > 1 s (13+ frames) and releases
+                // ~5 s (~62 model frames) ahead of the 1 s ambient chunk (~12 model frames). Emit speaker-1
+                // for the earlier released live-tap audio and speaker-2 for the trailing ambient frames so
+                // misaligned session frames would pick the wrong speaker.
                 let frames = max(1, samples.count / 1280)
-                return (0..<frames).map { (frame: $0, probabilities: [0.95, 0.02, 0.02, 0.01]) }
+                let ambientStartModelFrame = max(0, frames - 13)
+                return (0..<frames).map { frame in
+                    let probs: [Float] = frame >= ambientStartModelFrame ? [0.02, 0.95, 0.02, 0.01] : [0.95, 0.02, 0.02, 0.01]
+                    return (frame: frame, probabilities: probs)
+                }
             }
         )
         let startedAt = Date()
@@ -274,24 +281,28 @@ final class AppleSpeechEngineTests: XCTestCase {
         XCTAssertEqual(counter.vadCalls, 1)
         XCTAssertEqual(counter.diarizeCalls, 0)
 
-        // Slices 1..3 (mid-stream): stream is active -> both VAD and Sortformer skipped.
-        for index in 1...3 {
+        // Slices 1..28 (5.6 s mid-stream, exceeding SpeakerModelFeed's 5 s holdSeconds so frame skipping triggers):
+        // stream is active -> both VAD and Sortformer skipped.
+        for index in 1...28 {
             _ = try await pipeline.infer(AudioJob(sessionID: "s1", startedAt: startedAt, offset: Double(index) * 0.2, samples: loudSlice, ticket: UUID(), isFinal: false, keepsFillers: true, isLiveDictation: true))
         }
-        // Slice 4 (final): stream is still active until finalized -> VAD and Sortformer stay skipped; no word evidence written.
-        let liveOut = try await pipeline.infer(AudioJob(sessionID: "s1", startedAt: startedAt, offset: 0.8, samples: loudSlice, ticket: UUID(), isFinal: true, keepsFillers: true, isLiveDictation: true))
+        // Slice 29 (5.8..6.0 s, final): VAD and Sortformer stay skipped; word timings are preserved with empty
+        // probabilities so the end-of-session speaker pass / RowRelabel can still attribute live-tap rows.
+        let liveOut = try await pipeline.infer(AudioJob(sessionID: "s1", startedAt: startedAt, offset: 5.8, samples: loudSlice, ticket: UUID(), isFinal: true, keepsFillers: true, isLiveDictation: true))
         XCTAssertEqual(counter.vadCalls, 1, "Post-onset 200 ms live-tap slices must bypass Silero VAD")
         XCTAssertEqual(counter.diarizeCalls, 0, "Live-tap slices must bypass Sortformer diarization")
         XCTAssertEqual(liveOut.transcripts.count, 1)
         XCTAssertNil(liveOut.transcripts[0].speakerID)
-        XCTAssertTrue(liveOut.wordsByTranscript.isEmpty, "Live-tap bypass should skip StoredWord evidence")
+        let liveWords = try XCTUnwrap(liveOut.wordsByTranscript[liveOut.transcripts[0].id])
+        XCTAssertEqual(liveWords.map(\.text), ["dictated"])
+        XCTAssertTrue(liveWords.allSatisfy { $0.probabilities.isEmpty }, "Live-tap word timings keep empty probabilities until speaker pass")
 
-        // Subsequent ambient chunk in the same session still runs VAD + Sortformer with aligned frames.
-        let ambientOut = try await pipeline.infer(AudioJob(sessionID: "s1", startedAt: startedAt, offset: 1.0, samples: ambientChunk, ticket: UUID(), isFinal: true, keepsFillers: false, isLiveDictation: false))
+        // Subsequent ambient chunk at 6.0..7.0 s still runs VAD + Sortformer with shifted session frames aligned to speaker-2.
+        let ambientOut = try await pipeline.infer(AudioJob(sessionID: "s1", startedAt: startedAt, offset: 6.0, samples: ambientChunk, ticket: UUID(), isFinal: true, keepsFillers: false, isLiveDictation: false))
         XCTAssertEqual(counter.vadCalls, 2)
         XCTAssertEqual(counter.diarizeCalls, 1)
         XCTAssertEqual(ambientOut.transcripts.count, 1)
-        XCTAssertEqual(ambientOut.transcripts[0].speakerID, "speaker-1")
+        XCTAssertEqual(ambientOut.transcripts[0].speakerID, "speaker-2")
         XCTAssertFalse(ambientOut.wordsByTranscript.isEmpty)
     }
 }
