@@ -94,15 +94,21 @@ extension SpeechService {
         settingChanged(feature.routeKey)
     }
 
-    /// Updates a provider entry. Disabling a provider resets any feature routes pointing to it back to Apple Intelligence.
-    public func updateProvider(_ entry: ProviderEntry) {
+    /// Updates a provider entry. Turning an enabled provider off resets any feature routes pointing to it
+    /// back to Apple Intelligence and returns the affected features so the UI can surface the change.
+    @discardableResult
+    public func updateProvider(_ entry: ProviderEntry) -> [ChosenModel.Feature] {
         var catalog = settings.providerCatalog
+        let wasEnabled = catalog.entry(id: entry.id)?.enabled ?? false
         catalog.upsert(entry)
         settings.setProviderCatalog(catalog)
-        if !entry.enabled {
-            resetRoutesPointing(to: entry.id)
+        let resetFeatures = (!entry.enabled && wasEnabled) ? resetRoutesPointing(to: entry.id) : []
+        if !resetFeatures.isEmpty {
+            let names = resetFeatures.map(\.title).joined(separator: ", ")
+            notice = "\(entry.trimmedName) turned off — switched \(names) back to Apple Intelligence."
         }
         settingChanged(JotSettings.providersConfig)
+        return resetFeatures
     }
 
     /// Adds a new custom OpenAI-compatible HTTP endpoint and returns its created entry.
@@ -124,7 +130,7 @@ extension SpeechService {
         catalog.removeCustom(id: id)
         _ = dependencies.removeProviderKey(id)
         settings.setProviderCatalog(catalog)
-        resetRoutesPointing(to: id)
+        _ = resetRoutesPointing(to: id)
         settingChanged(JotSettings.providersConfig)
     }
 
@@ -179,10 +185,14 @@ extension SpeechService {
         }
     }
 
-    private func resetRoutesPointing(to providerID: String) {
+    @discardableResult
+    private func resetRoutesPointing(to providerID: String) -> [ChosenModel.Feature] {
+        var reset: [ChosenModel.Feature] = []
         for feature in ChosenModel.Feature.allCases where settings.route(for: feature) == providerID {
             settings.setRoute(ProviderEntry.appleID, for: feature)
+            reset.append(feature)
         }
+        return reset
     }
     /// Blank or oversized text is refused, so the field shows the saved value again.
     private func saveText(_ key: String, _ value: String) {

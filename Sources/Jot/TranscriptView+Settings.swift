@@ -62,7 +62,7 @@ struct SettingRow<Control: View>: View {
     }
 }
 
-/// A switch row. An unavailable one is disabled and says so beside the switch.
+/// A switch row. An unavailable or paused switch notes its state beside the control.
 struct SettingToggle: View {
     let title: String
     let info: String
@@ -70,10 +70,15 @@ struct SettingToggle: View {
     var indented = false
     var enabled = true
     var unavailable = false
+    var statusBadge: String? = nil
     var body: some View {
         SettingRow(title: title, info: info, indented: indented, enabled: enabled && (!unavailable || isOn)) {
             HStack(spacing: 8) {
-                if unavailable { Text("Unavailable").font(.caption).foregroundStyle(.secondary) }
+                if unavailable {
+                    Text("Unavailable").font(.caption).foregroundStyle(.secondary)
+                } else if let statusBadge {
+                    Text(statusBadge).font(.caption).foregroundStyle(.secondary)
+                }
                 Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch)
             }
         }
@@ -173,7 +178,7 @@ extension TranscriptView {
             SettingToggle(title: "Mute built-in speakers", info: "Mutes the built-in speakers while you hold the shortcut, then restores their previous state. Other outputs are unchanged. Media keeps playing silently.",
                           isOn: $service.muteSpeakersDuringDictation)
             RowDivider()
-            SettingToggle(title: cleanupTitle, info: cleanupInfo("Runs a cleanup pass before inserting text. Off is faster."),
+            SettingToggle(title: cleanupTitle, info: cleanupInfo("Runs a cleanup pass on held dictations before inserting text. Live-tap dictation streams directly without LLM cleanup. Off is faster."),
                           isOn: $service.cleanUpDictation, unavailable: service.cleanupAvailability != .available)
         }
     }
@@ -216,7 +221,8 @@ extension TranscriptView {
             }
             RowDivider()
             SettingToggle(title: cleanupTitle, info: cleanupInfo("Makes live speech and meetings more readable. Paused while the Mac is in Low Power Mode."),
-                          isOn: $service.cleanUpTranscriptions, unavailable: service.cleanupAvailability != .available)
+                          isOn: $service.cleanUpTranscriptions, unavailable: service.cleanupAvailability != .available,
+                          statusBadge: service.cleanUpTranscriptions && service.isLowPowerMode && service.cleanupAvailability == .available ? "Paused (Low Power)" : nil)
             RowDivider()
             SettingToggle(title: "Keep audio for speaker pass", info: "Keeps session audio until the speaker pass finishes, then deletes it. When off, audio never touches disk and no speaker pass runs.",
                           isOn: $service.keepAudioForSpeakerPass)

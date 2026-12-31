@@ -71,7 +71,7 @@ public enum UsageCounter: Sendable, Hashable, CaseIterable {
         case cleanUpDictation, cleanUpTranscriptions, suggestions, suggestionScreenContext, typoFix,
              updateCheck, keepMacAwake, customModelForCleanup, customModelForSuggestions, customModelForNotes
 
-        public var settingKey: String {
+        public var settingKey: String? {
             switch self {
             case .cleanUpDictation: return JotDefaultsKey.cleanUpDictation
             case .cleanUpTranscriptions: return JotDefaultsKey.cleanUpTranscriptions
@@ -80,9 +80,7 @@ public enum UsageCounter: Sendable, Hashable, CaseIterable {
             case .typoFix: return JotDefaultsKey.typoFixEnabled
             case .updateCheck: return JotDefaultsKey.checkForUpdates
             case .keepMacAwake: return JotDefaultsKey.keepMacAwakeWhileListening
-            case .customModelForCleanup: return JotSettings.customModelForCleanup
-            case .customModelForSuggestions: return JotSettings.customModelForSuggestions
-            case .customModelForNotes: return JotSettings.customModelForNotes
+            case .customModelForCleanup, .customModelForSuggestions, .customModelForNotes: return nil
             }
         }
         public func isEnabled(in settings: JotSettings) -> Bool {
@@ -90,7 +88,7 @@ public enum UsageCounter: Sendable, Hashable, CaseIterable {
             case .customModelForCleanup: return settings.route(for: .cleanup) != ProviderEntry.appleID
             case .customModelForSuggestions: return settings.route(for: .suggestions) != ProviderEntry.appleID
             case .customModelForNotes: return settings.route(for: .notes) != ProviderEntry.appleID
-            default: return settings.bool(settingKey)
+            default: return settingKey.map { settings.bool($0) } ?? false
             }
         }
     }

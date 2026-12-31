@@ -8,6 +8,7 @@ struct ProvidersSettings: View {
     @ObservedObject var service: SpeechService
     @State private var expandedIDs: Set<String> = []
     @State private var detectedBinaries: [ProviderKind: String] = [:]
+    @State private var routeResetMessage: String?
 
     private var catalog: ProviderCatalog { service.providerCatalog }
 
@@ -31,6 +32,18 @@ struct ProvidersSettings: View {
 
     private var featureRoutingGroup: some View {
         SettingsGroup(title: "Feature routing", symbol: "arrow.triangle.branch") {
+            if let routeResetMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "info.circle").foregroundStyle(.secondary)
+                    Text(routeResetMessage).font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    Button("Dismiss") { self.routeResetMessage = nil }
+                        .buttonStyle(.plain).font(.caption.weight(.medium)).foregroundStyle(.tint)
+                }
+                .padding(.horizontal, JotTheme.Padding.row)
+                .padding(.vertical, 8)
+                RowDivider()
+            }
             let features = ChosenModel.Feature.allCases
             ForEach(Array(features.enumerated()), id: \.element.id) { index, feature in
                 if index > 0 { RowDivider() }
@@ -78,6 +91,7 @@ struct ProvidersSettings: View {
                 Section("On-device") {
                     if let apple = catalog.entry(id: ProviderEntry.appleID) {
                         routeMenuItem(apple, selectedID: selected.id, disabledReason: nil) {
+                            routeResetMessage = nil
                             service.setRoute(apple.id, for: feature)
                         }
                     }
@@ -86,6 +100,7 @@ struct ProvidersSettings: View {
                     Section("Direct API & Local HTTP") {
                         ForEach(enabledHTTP) { entry in
                             routeMenuItem(entry, selectedID: selected.id, disabledReason: nil) {
+                                routeResetMessage = nil
                                 service.setRoute(entry.id, for: feature)
                             }
                         }
@@ -96,6 +111,7 @@ struct ProvidersSettings: View {
                         ForEach(enabledCLI) { entry in
                             routeMenuItem(entry, selectedID: selected.id,
                                           disabledReason: feature.allowsCLIHarness ? nil : "Slow for live cleanup") {
+                                routeResetMessage = nil
                                 service.setRoute(entry.id, for: feature)
                             }
                         }
@@ -190,6 +206,10 @@ struct ProvidersSettings: View {
                         withAnimation(.easeInOut(duration: 0.16)) {
                             _ = expandedIDs.insert(entry.id)
                         }
+                    },
+                    onRoutesReset: { providerName, features in
+                        let names = features.map(\.title).joined(separator: ", ")
+                        routeResetMessage = "\(providerName) turned off — switched \(names) back to Apple Intelligence."
                     }
                 )
             }
@@ -235,6 +255,7 @@ private struct ProviderRowView: View {
     let isExpanded: Bool
     let toggleExpanded: () -> Void
     let onEnableExpand: () -> Void
+    let onRoutesReset: (String, [ChosenModel.Feature]) -> Void
 
     @State private var name = ""
     @State private var endpoint = ""
@@ -304,7 +325,8 @@ private struct ProviderRowView: View {
                 set: { newValue in
                     var updated = entry
                     updated.enabled = newValue
-                    service.updateProvider(updated)
+                    let reset = service.updateProvider(updated)
+                    if !reset.isEmpty { onRoutesReset(entry.trimmedName, reset) }
                     if newValue && isExpandable { onEnableExpand() }
                 }
             ))
